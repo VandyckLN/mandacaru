@@ -28,6 +28,22 @@ def test_eicar(tmp_path, scanner):
     assert "yara.EICAR_Test_File" in rules_of(scanner.scan_file(f))
 
 
+def test_yara_family_e_auto_contain_vao_para_a_evidencia(tmp_path, scanner):
+    regras = tmp_path / "regras"
+    regras.mkdir()
+    (regras / "fam.yar").write_text(
+        'rule Fam_Teste { meta: severity = "CRITICAL" family = "Teste" auto_contain = true '
+        'strings: $a = "MARCADOR-FAMILIA-TESTE" condition: $a }')
+    f = tmp_path / "amostra.bin"
+    f.write_text("MARCADOR-FAMILIA-TESTE")
+    a = next(a for a in StaticScanner(extra_rule_dirs=[str(regras)]).scan_file(f) if a.rule == "yara.Fam_Teste")
+    assert a.evidence["family"] == "Teste" and a.evidence["auto_contain"] is True
+    # regra de técnica (sem family) continua sem esses campos
+    e = tmp_path / "eicar.txt"
+    e.write_text(r"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
+    assert all("family" not in x.evidence for x in scanner.scan_file(e))
+
+
 def test_python_exec_of_decoded_payload(tmp_path, scanner):
     payload = base64.b64encode(b"print('oi')").decode()   # inofensivo
     f = tmp_path / "loader.py"

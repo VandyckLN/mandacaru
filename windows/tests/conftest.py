@@ -32,6 +32,15 @@ class _HKLMVazio:
 
 
 @pytest.fixture(autouse=True)
+def _sem_consulta_de_hash_na_rede(monkeypatch):
+    """O modo misto consulta o hash de achados graves sozinho: nos testes, nunca na rede."""
+    from mandacaru_win import worker
+
+    from mandacaru.analysis import AnalysisResult
+    monkeypatch.setattr(worker, "analyze", lambda case_id, h, cfg: AnalysisResult(case_id, "desconhecido", {}, ""))
+
+
+@pytest.fixture(autouse=True)
 def _sem_persistencia_real_do_sistema(monkeypatch, tmp_path_factory):
     """Nenhum teste lê o HKLM nem a Inicializar de todos os usuários da máquina.
 

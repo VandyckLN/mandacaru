@@ -181,6 +181,25 @@ class HashAnalysisThread(QThread):
         self.done.emit(self._label, self._sha256, result)
 
 
+class FnThread(QThread):
+    """Roda uma função fora da thread da interface (contenção automática: listar e hashear processos)."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn: Callable[[], object]):
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            result = self._fn()
+        except Exception as e:  # noqa: BLE001 - qualquer falha deve chegar à janela
+            self.failed.emit(f"{type(e).__name__}: {e}")
+            return
+        self.done.emit(result)
+
+
 class ShredThread(QThread):
     """Destruição segura de arquivo ou pasta fora da thread da interface."""
 

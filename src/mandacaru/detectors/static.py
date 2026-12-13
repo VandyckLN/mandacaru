@@ -132,11 +132,14 @@ class StaticScanner:
         alerts: list[Alert] = []
         for m in self.rules.match(data=data):
             meta = m.meta or {}
+            evidence = {"path": str(path), "strings": sorted({s.identifier for s in m.strings})}
+            # family + auto_contain: o modo misto do Windows só contém sozinho regras de família
+            evidence.update({k: meta[k] for k in ("family", "auto_contain") if k in meta})
             alerts.append(Alert(
                 rule=f"yara.{m.rule}",
                 severity=_SEV.get(str(meta.get("severity", "MEDIUM")).upper(), Severity.MEDIUM),
                 summary=f"{meta.get('description', m.rule)}: {path.name}",
-                evidence={"path": str(path), "strings": sorted({s.identifier for s in m.strings})},
+                evidence=evidence,
                 mitre=[t for t in str(meta.get("mitre", "")).split(",") if t],
             ))
         alerts += script_heuristics(path, data)

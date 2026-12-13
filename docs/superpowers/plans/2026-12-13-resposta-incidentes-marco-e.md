@@ -1,0 +1,41 @@
+# Resposta a incidentes — Marco (e): modo misto (contenção automática)
+
+**Spec:** [2026-11-26-resposta-a-incidentes-design.md](../specs/2026-11-26-resposta-a-incidentes-design.md), seções 1 e 2 e a linha **Marco (e)**.
+**Base:** branch `feat/integracao-resposta-incidentes` (PR #29: marcos b + c.2 + d).
+
+## Decidido com o dono (2026-12-13)
+
+- **Consulta de hash automática:** na varredura (inclusive em segundo plano), todo achado `HIGH`/`CRITICAL` tem o SHA-256 consultado na hora (só o hash sai da máquina). Há uma caixa para desligar na aba Monitoramento (`ScheduleConfig.consulta_hash_auto`, ligada por padrão).
+
+## Gatilhos (os únicos que agem sozinhos)
+
+| Gatilho | Condição | Trava |
+|---|---|---|
+| `hash_malicioso` | `AnalysisResult.verdict == "malicioso"` | CIRCL com `status == "achou"` **nunca** dispara (mesmo com outra fonte dizendo malicioso) |
+| `yara_familia` | alerta `yara.*` `CRITICAL` cujo `meta` tem `family` (texto não vazio) **e** `auto_contain = true` | `Reverse_Shell_Patterns` e as demais regras de técnica não têm `family`, então nunca disparam |
+| `pacote_malicioso` | achado `projeto.dep.malicioso` (OSV `MAL-*`) | só encerra processos cujo executável está dentro da pasta do projeto |
+
+Todo o resto (CVE/KEV, heurísticas, classificador de IA, achados gerais de projeto) continua no fluxo guiado.
+
+## O que a contenção automática faz
+
+- **Arquivo** (`hash_malicioso`, `yara_familia`): encerra os processos ligados ao arquivo (caminho ou hash, com a conferência de SHA-256 de `sha_para_encerrar`) → quarentena. Se a quarentena falhar e a Proteção avançada responder, bloqueia a rede do executável (regra `Mandacaru-<hex>`, reversível).
+- **Projeto** (`pacote_malicioso`): encerra os processos que rodam de dentro da pasta do projeto. Nada é apagado nem movido.
+- Toda ação vai pela fachada `Resposta` com `modo="automatica"`, então fica no incidente antes de agir e o painel mostra **Desfazer** no que é reversível.
+- Cada incidente automático guarda o gatilho em `achados[i]["gatilho"]`.
+- Depois de agir: aviso na bandeja (*"Mandacaru conteve uma ameaça"*). O clique abre o painel naquele incidente.
+- O mesmo SHA-256 (ou o mesmo projeto) não é contido duas vezes na mesma sessão.
+
+## Arquivos
+
+- `src/mandacaru/detectors/static.py`: copia `family` e `auto_contain` do `meta` para `Alert.evidence`.
+- `windows/src/mandacaru_win/incident_auto.py` (novo, sem Qt): gatilhos e as duas rotinas de contenção.
+- `windows/src/mandacaru_win/worker.py`: `FnThread`, que roda a contenção fora da thread da interface.
+- `windows/src/mandacaru_win/schedule.py`: campo `consulta_hash_auto`.
+- `windows/src/mandacaru_win/app.py`: fila de consultas automáticas de hash, disparo dos 3 gatilhos, bandeja, caixa de configuração.
+- Testes: `windows/tests/test_incident_auto.py`, mais casos em `tests/` (static) e nos testes do app.
+
+## Fora deste marco
+
+- Regras YARA de família reais (`family` + `auto_contain`): o mecanismo fica pronto, mas as regras entram só com amostras e revisão contra falsos positivos.
+- Validação manual do dono no Windows real (obrigatória antes do merge).

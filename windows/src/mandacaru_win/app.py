@@ -45,6 +45,14 @@ from mandacaru.projeto.achado import exibivel
 from mandacaru_win import scan
 from mandacaru_win.guard_client import GuardClient
 from mandacaru_win.incident import Incidente, IncidentError, IncidentStore
+from mandacaru_win.incident_auto import (
+    conter_arquivo,
+    conter_projeto,
+    gatilho_hash,
+    gatilho_pacote,
+    gatilho_yara,
+    resumo_acoes,
+)
 from mandacaru_win.incident_resposta import Resposta
 from mandacaru_win.incident_ui import IncidentPanel
 from mandacaru_win.progress import (
@@ -82,6 +90,7 @@ from mandacaru_win.updates import (
 )
 from mandacaru_win.widgets import BadgeDelegate, MandacaruProgressBar
 from mandacaru_win.worker import (
+    FnThread,
     HashAnalysisThread,
     ProjetoThread,
     ScanThread,
@@ -166,6 +175,7 @@ class MainWindow(QMainWindow):
     hash_analysis_finished = Signal(str, object)
     shred_finished = Signal(object)
     project_finished = Signal(object)  # RelatorioProjeto, ou None se falhou
+    auto_contido = Signal(object)      # Incidente depois que a contenção automática terminou
 
     def __init__(self, data: Path, scanner=None):
         super().__init__()
@@ -198,6 +208,15 @@ class MainWindow(QMainWindow):
         self._quarantine = Quarantine(self._data / "quarantine")
         self._incident_store = IncidentStore(self._data / "incidents")
         self._session_incidents: dict[str, str] = {}
+        # Modo misto (Marco e): o que já foi contido ou consultado nesta sessão não age de novo.
+        self._auto_vistos: set[str] = set()     # hash já consultado
+        self._auto_contidos: set[str] = set()   # contenção automática já disparada
+        self._auto_hash_fila: list[Finding] = []
+        self._auto_hash_thread: HashAnalysisThread | None = None
+        self._auto_threads: list[FnThread] = []
+        self._tray_incident_id: str | None = None
+        self.auto_resposta_factory: Callable[[IncidentStore, Incidente], Resposta] = (
+            lambda store, inc: Resposta(store, inc, guard=self._guard, quarentena=self._quarantine))
         self._trust: TrustList | None = None
         self._trust_error: str | None = None
         try:
@@ -732,6 +751,7 @@ class MainWindow(QMainWindow):
                 QSystemTrayIcon.MessageIcon.Critical,
                 10000,
             )
+        self._avaliar_automatico(f)
 
     def _insert_by_severity(self, item: QTreeWidgetItem, sev: int) -> None:
         """Insere já na posição certa (severidade decrescente, estável)."""
@@ -874,6 +894,15 @@ class MainWindow(QMainWindow):
     def _on_proj_done(self, rel: RelatorioProjeto) -> None:
         t = self._finish_proj_thread()
         shown = self._add_project_rows(rel, t.hashes if t is not None else {})
+        hashes = t.hashes if t is not None else {}
+        if gatilho_pacote(a for a in rel.achados if not self._ignorado(a, hashes.get(a.caminho))):
+            raiz = Path(rel.raiz)
+            achados = self._achados_projeto(raiz)
+            for a in achados:
+                if a["regra"] == "projeto.dep.malicioso":
+                    a["gatilho"] = "pacote_malicioso"
+            self._conter_auto(self._chave_projeto(raiz), origem="projeto", ameaca="projeto",
+                              achados=achados, pasta=str(raiz), rotulo=raiz.name or str(raiz), fn=conter_projeto)
         if rel.completo:
             self.progress.set_tone("normal")
             self.progress.setRange(0, max(rel.arquivos, 1))
@@ -1107,6 +1136,11 @@ class MainWindow(QMainWindow):
             t.wait()
         self._analysis_threads.clear()
         self._analyzing_hashes.clear()
+        self._auto_hash_fila.clear()
+        if self._auto_hash_thread is not None:
+            self._auto_hash_thread.wait()
+        for t in list(self._auto_threads):  # contenção em andamento termina (o incidente já registra cada ação)
+            t.wait()
         if self._req_watcher is not None:
             self._req_watcher.deleteLater()
             self._req_watcher = None
@@ -1419,12 +1453,9 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.incident_panel)
         return inc
 
-    def open_finding_incident(self, path: Path) -> Incidente | None:
-        """Abre ou retoma a resposta a incidente para um achado grave da varredura."""
-        f = self.findings.get(path)
-        if f is None:
-            return None
-        achados = [
+    @staticmethod
+    def _achados_finding(f: Finding) -> list[dict]:
+        return [
             {
                 "regra": a.rule,
                 "severidade": f.severity.name,
@@ -1434,8 +1465,14 @@ class MainWindow(QMainWindow):
             }
             for a in (f.alerts or [])
         ] or [{"regra": "varredura.achado", "severidade": f.severity.name, "caminho": str(f.path), "sha256": f.sha256}]
+
+    def open_finding_incident(self, path: Path) -> Incidente | None:
+        """Abre ou retoma a resposta a incidente para um achado grave da varredura."""
+        f = self.findings.get(path)
+        if f is None:
+            return None
         return self._show_or_create_incident(
-            f"varredura:{f.sha256}:{f.path}", origem="varredura", ameaca="malware", achados=achados
+            f"varredura:{f.sha256}:{f.path}", origem="varredura", ameaca="malware", achados=self._achados_finding(f)
         )
 
     def open_flagged_project_incident(self) -> None:
@@ -1451,9 +1488,22 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _=False, alvo=p: self.open_project_incident(alvo))
         menu.exec(self.btn_respond_project.mapToGlobal(self.btn_respond_project.rect().bottomLeft()))
 
+    @staticmethod
+    def _chave_projeto(raiz: Path) -> str:
+        return f"projeto:{os.path.normcase(os.path.abspath(raiz))}"
+
     def open_project_incident(self, raiz: Path) -> Incidente | None:
         """Cria ou reabre o incidente unificado de um projeto armado."""
         raiz = Path(raiz)
+        return self._show_or_create_incident(
+            self._chave_projeto(raiz),
+            origem="projeto",
+            ameaca="projeto",
+            achados=self._achados_projeto(raiz),
+            pasta=str(raiz),
+        )
+
+    def _achados_projeto(self, raiz: Path) -> list[dict]:
         achados: list[dict] = []
         for _path, (proj_raiz, lista_achados, sha) in self._proj_rows.items():
             if proj_raiz != raiz:
@@ -1483,13 +1533,101 @@ class MainWindow(QMainWindow):
                     )
         if not achados:
             achados.append({"regra": "projeto.alerta", "severidade": "HIGH", "caminho": str(raiz)})
-        return self._show_or_create_incident(
-            f"projeto:{os.path.normcase(os.path.abspath(raiz))}",
-            origem="projeto",
-            ameaca="projeto",
-            achados=achados,
-            pasta=str(raiz),
-        )
+        return achados
+
+    # ---------- modo misto: contenção automática (Marco e) ----------
+    def _consulta_hash_auto(self) -> bool:
+        return (self._schedule_store.get() if self._schedule_store else ScheduleConfig()).consulta_hash_auto
+
+    def _avaliar_automatico(self, f: Finding) -> None:
+        """YARA de família contém na hora; os demais achados graves têm o hash consultado (um por vez)."""
+        if f.severity < Severity.HIGH:
+            return
+        chave = f"varredura:{f.sha256}:{f.path}"
+        if chave in self._auto_vistos or chave in self._auto_contidos:
+            return
+        if gatilho_yara(f.alerts):
+            self._conter_achado(f, "yara_familia")
+        elif self._consulta_hash_auto():
+            self._auto_vistos.add(chave)
+            self._auto_hash_fila.append(f)
+            self._proxima_consulta_auto()
+
+    def _proxima_consulta_auto(self) -> None:
+        if self._auto_hash_thread is not None or not self._auto_hash_fila:
+            return
+        f = self._auto_hash_fila.pop(0)
+        t = HashAnalysisThread(f.sha256, f.path.name, analyzer=self.hash_analyzer)
+        t.done.connect(lambda _lbl, _h, res, th=t, f=f: self._on_auto_hash(th, f, res))
+        t.failed.connect(lambda _lbl, _msg, th=t, f=f: self._on_auto_hash(th, f, None))
+        self._auto_hash_thread = t
+        t.start()
+
+    def _on_auto_hash(self, t: HashAnalysisThread, f: Finding, res: AnalysisResult | None) -> None:
+        self._auto_hash_thread = None
+        t.wait()
+        t.deleteLater()
+        # Só se o achado ainda está na lista (não foi ignorado, posto em quarentena nem limpo por outra varredura).
+        if gatilho_hash(res) and self.findings.get(f.path) is f:
+            self._conter_achado(f, "hash_malicioso")
+        self._proxima_consulta_auto()
+
+    def _conter_achado(self, f: Finding, gatilho: str) -> None:
+        achados = self._achados_finding(f)
+        for a in achados:
+            a["gatilho"] = gatilho
+        regras = [a.rule for a in f.alerts]
+        self._conter_auto(
+            f"varredura:{f.sha256}:{f.path}", origem="varredura", ameaca="malware", achados=achados, pasta=None,
+            rotulo=f.path.name,
+            fn=lambda r: conter_arquivo(r, str(f.path), f.sha256, f.severity.name, regras))
+
+    def _conter_auto(self, chave: str, *, origem: str, ameaca: str, achados: list[dict], pasta: str | None,
+                     rotulo: str, fn: Callable[[Resposta], list]) -> None:
+        """Cria o incidente e roda a contenção fora da thread da interface; avisa quando terminar."""
+        if chave in self._auto_contidos:
+            return
+        self._auto_contidos.add(chave)
+        try:
+            inc = self._incident_store.criar(origem=origem, ameaca=ameaca, achados=achados, pasta=pasta)
+        except IncidentError as e:
+            self.notify(f"Ameaça confirmada em {_visivel(rotulo)}, mas a contenção automática não começou: {e}")
+            return
+        self._session_incidents[chave] = inc.id
+        r = self.auto_resposta_factory(self._incident_store, inc)
+        t = FnThread(lambda: fn(r))
+        t.done.connect(lambda acoes, th=t: self._on_auto_contido(th, inc, rotulo, acoes, None))
+        t.failed.connect(lambda msg, th=t: self._on_auto_contido(th, inc, rotulo, [], msg))
+        self._auto_threads.append(t)
+        t.start()
+
+    def _on_auto_contido(self, t: FnThread, inc: Incidente, rotulo: str, acoes: list, erro: str | None) -> None:
+        if t in self._auto_threads:
+            self._auto_threads.remove(t)
+        t.wait()
+        t.deleteLater()
+        for a in acoes:
+            if a.tipo == "quarentena_arquivo" and a.resultado == "concluida":
+                self._on_file_quarantined_from_incident(Path(a.alvo["caminho"]))
+        self.refresh_tabs()
+        self.incident_panel.reload_list()
+        resumo = resumo_acoes(acoes) + (f" Erro: {erro}" if erro else "")
+        texto = f"{_visivel(rotulo)}: {resumo} Clique para ver o que foi feito e desfazer."
+        self.statusBar().showMessage(f"Ameaça contida automaticamente: {_visivel(rotulo)}")
+        if self._tray is not None and self._tray.isVisible():
+            self._tray_incident_id = inc.id
+            self._tray.showMessage("Mandacaru conteve uma ameaça", texto,
+                                   QSystemTrayIcon.MessageIcon.Critical, 15000)
+        else:
+            self.notify(f"O Mandacaru conteve uma ameaça. {texto}")
+        self.auto_contido.emit(inc)
+
+    def _on_tray_message_clicked(self) -> None:
+        self._bring_to_front()
+        qid, self._tray_incident_id = self._tray_incident_id, None
+        if qid:
+            self.incident_panel.load_incident(qid)
+            self.tabs.setCurrentWidget(self.incident_panel)
 
     def open_updates_incident(self) -> Incidente | None:
         """Abre resposta a incidente para programas com vulnerabilidade explorada ou alta."""
@@ -1922,6 +2060,12 @@ class MainWindow(QMainWindow):
         toggles.addWidget(self.chk_sched_tray)
         toggles.addStretch(1)
         cl.addLayout(toggles)
+        self.chk_hash_auto = QCheckBox("Consultar o hash de achados graves e conter malware confirmado sozinho")
+        self.chk_hash_auto.setToolTip(
+            "Só o SHA-256 sai do computador (Team Cymru, CIRCL e, se configurados, MalwareBazaar e VirusTotal). "
+            "Se o arquivo for malware confirmado, o Mandacaru encerra o programa e o põe em quarentena na hora; "
+            "tudo fica no painel Incidentes, com Desfazer.")
+        cl.addWidget(self.chk_hash_auto)
 
         lbl_freq = QLabel("Escolha a frequência com um clique:")
         lbl_freq.setObjectName("mutedLabel")
@@ -2099,7 +2243,7 @@ class MainWindow(QMainWindow):
         tray.activated.connect(lambda reason: self._bring_to_front()
                                if reason in (QSystemTrayIcon.ActivationReason.Trigger,
                                              QSystemTrayIcon.ActivationReason.DoubleClick) else None)
-        tray.messageClicked.connect(self._bring_to_front)
+        tray.messageClicked.connect(self._on_tray_message_clicked)
         tray.show()
         self._tray = tray
 
@@ -2226,6 +2370,7 @@ class MainWindow(QMainWindow):
         cfg = self._schedule_store.get() if self._schedule_store else ScheduleConfig()
         self.chk_sched_enabled.setChecked(cfg.enabled)
         self.chk_sched_tray.setChecked(cfg.minimize_to_tray)
+        self.chk_hash_auto.setChecked(cfg.consulta_hash_auto)
         self._set_cron_text_silent(cfg.cron)
         self._detect_mode_from_cron(cfg.cron)
         self.lbl_sched_last.setText(
@@ -2265,6 +2410,7 @@ class MainWindow(QMainWindow):
             paths=cur.paths,
             scope=self._selected_scope,
             minimize_to_tray=self.chk_sched_tray.isChecked(),
+            consulta_hash_auto=self.chk_hash_auto.isChecked(),
             last_run=cur.last_run,
         )
         try:
