@@ -65,17 +65,30 @@ def test_regras_de_familia(scanner, regra, familia, trechos, minimo):
     assert hits(b"#!/bin/sh\n" + b"".join(trechos)) == []         # fora de um ELF nunca
 
 
-@pytest.mark.skipif(not Path("/usr/bin").is_dir(), reason="sem /usr/bin (só Linux)")
-def test_regras_de_familia_nao_acertam_binarios_do_sistema(scanner):
-    acertos = []
-    for p in Path("/usr/bin").iterdir():
+def _elfs_do_sistema():
+    pastas = [Path("/usr/bin").iterdir(), Path("/usr/sbin").iterdir(), Path("/usr/lib/x86_64-linux-gnu").rglob("*")]
+    for p in (p for pasta in pastas for p in pasta):
         try:
             if p.is_file() and not p.is_symlink() and p.stat().st_size < 8 * 1024 * 1024:
-                acertos += [f"{p}: {m.rule}" for m in scanner.rules.match(data=p.read_bytes())
-                            if (m.meta or {}).get("family")]
+                with p.open("rb") as fh:
+                    if fh.read(4) == b"\x7fELF":
+                        yield p
         except OSError:
             continue
+
+
+@pytest.mark.skipif(not Path("/usr/lib/x86_64-linux-gnu").is_dir(), reason="só Linux x86-64")
+def test_regras_de_familia_nao_acertam_binarios_do_sistema(scanner):
+    # regra de família contém sozinha: nenhum programa ou biblioteca legítima pode bater
+    vistos, acertos = 0, []
+    for p in _elfs_do_sistema():
+        vistos += 1
+        try:
+            acertos += [f"{p}: {m.rule}" for m in scanner.rules.match(str(p)) if (m.meta or {}).get("family")]
+        except Exception:  # noqa: BLE001 - arquivo sumiu ou sem permissão: só pula
+            continue
     assert acertos == []
+    assert vistos > 500        # não passa vazio
 
 
 def test_python_exec_of_decoded_payload(tmp_path, scanner):

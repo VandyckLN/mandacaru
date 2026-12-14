@@ -42,9 +42,12 @@ Todo o resto (CVE/KEV, heurísticas, classificador de IA, achados gerais de proj
 - `Mirai_Tabela_Credenciais`: 4 dos 6 pares de senha do `scanner.c` original, já com o XOR 0x22.
 - `Gafgyt_Comandos_CnC`: 2 de `LOLNOGTFO`, `KILLATTK`, `GETLOCALIP`.
 
-Antes do merge, rodar no ambiente isolado `python -m tools.treino.validar_regras --corpus <corpus>`. Ele lista os
-acertos por família e sai com 1 se uma regra com `auto_contain` pegar um legítimo. Regra que falhar perde o
-`auto_contain`. Famílias de Windows (PE, PowerShell) ficam para quando o corpus tiver amostras de Windows: hoje o
+O ambiente isolado com o corpus não existe mais, então a taxa de acerto em amostras reais fica sem conferência
+(decisão do dono, 2026-12-14). O que importa para a contenção automática é o falso positivo, e isso não precisa de
+malware: `test_regras_de_familia_nao_acertam_binarios_do_sistema` varre na CI de Linux os ELF de `/usr/bin`,
+`/usr/sbin` e `/usr/lib/x86_64-linux-gnu` e falha se uma regra de família bater em qualquer um. Quando houver corpus
+de novo, `python -m tools.treino.validar_regras --corpus <corpus>` lista os acertos por família e sai com 1 se uma
+regra com `auto_contain` pegar um legítimo. Famílias de Windows (PE, PowerShell) ficam para quando o corpus tiver amostras de Windows: hoje o
 `baixar.py` só traz `elf, sh, py, pl, js, php`.
 
 ## Fora deste marco
