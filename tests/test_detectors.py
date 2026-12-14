@@ -3,6 +3,7 @@ import base64
 import os
 import queue
 import time
+from pathlib import Path
 
 import pytest
 
@@ -42,6 +43,39 @@ def test_yara_family_e_auto_contain_vao_para_a_evidencia(tmp_path, scanner):
     e = tmp_path / "eicar.txt"
     e.write_text(r"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
     assert all("family" not in x.evidence for x in scanner.scan_file(e))
+
+
+_ELF = b"\x7fELF\x02\x01\x01" + b"\x00" * 57
+# só os textos que as regras procuram, num cabeçalho ELF vazio: nada executável
+_MIRAI = [b"ZA\x11\x17\x13\x13\x00", b"TKXZT\x00", b"FGDCWNV\x00", b"ZOJFKRA\x00", b"QWRRMPV\x00", b"CFOKL\x00"]
+_GAFGYT = [b" LOLNOGTFO\x00", b" KILLATTK\x00", b" GETLOCALIP\x00"]
+
+
+@pytest.mark.parametrize("regra,familia,trechos,minimo", [
+    ("yara.Mirai_Tabela_Credenciais", "Mirai", _MIRAI, 4),
+    ("yara.Gafgyt_Comandos_CnC", "Gafgyt", _GAFGYT, 2),
+])
+def test_regras_de_familia(scanner, regra, familia, trechos, minimo):
+    def hits(data):
+        return [a for a in scanner.scan_bytes(Path("x"), data) if a.rule == regra]
+
+    (a,) = hits(_ELF + b"".join(trechos[:minimo]))
+    assert a.severity == Severity.CRITICAL and a.evidence["family"] == familia and a.evidence["auto_contain"] is True
+    assert hits(_ELF + b"".join(trechos[:minimo - 1])) == []     # um trecho a menos não basta
+    assert hits(b"#!/bin/sh\n" + b"".join(trechos)) == []         # fora de um ELF nunca
+
+
+@pytest.mark.skipif(not Path("/usr/bin").is_dir(), reason="sem /usr/bin (só Linux)")
+def test_regras_de_familia_nao_acertam_binarios_do_sistema(scanner):
+    acertos = []
+    for p in Path("/usr/bin").iterdir():
+        try:
+            if p.is_file() and not p.is_symlink() and p.stat().st_size < 8 * 1024 * 1024:
+                acertos += [f"{p}: {m.rule}" for m in scanner.rules.match(data=p.read_bytes())
+                            if (m.meta or {}).get("family")]
+        except OSError:
+            continue
+    assert acertos == []
 
 
 def test_python_exec_of_decoded_payload(tmp_path, scanner):

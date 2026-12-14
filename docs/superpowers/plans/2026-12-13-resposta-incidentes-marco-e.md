@@ -35,7 +35,18 @@ Todo o resto (CVE/KEV, heurísticas, classificador de IA, achados gerais de proj
 - `windows/src/mandacaru_win/app.py`: fila de consultas automáticas de hash, disparo dos 3 gatilhos, bandeja, caixa de configuração.
 - Testes: `windows/tests/test_incident_auto.py`, mais casos em `tests/` (static) e nos testes do app.
 
+## Regras de família
+
+`src/mandacaru/rules/yara/familias.yar` traz as duas primeiras, só para ELF:
+
+- `Mirai_Tabela_Credenciais`: 4 dos 6 pares de senha do `scanner.c` original, já com o XOR 0x22.
+- `Gafgyt_Comandos_CnC`: 2 de `LOLNOGTFO`, `KILLATTK`, `GETLOCALIP`.
+
+Antes do merge, rodar no ambiente isolado `python -m tools.treino.validar_regras --corpus <corpus>`. Ele lista os
+acertos por família e sai com 1 se uma regra com `auto_contain` pegar um legítimo. Regra que falhar perde o
+`auto_contain`. Famílias de Windows (PE, PowerShell) ficam para quando o corpus tiver amostras de Windows: hoje o
+`baixar.py` só traz `elf, sh, py, pl, js, php`.
+
 ## Fora deste marco
 
-- Regras YARA de família reais (`family` + `auto_contain`): o mecanismo fica pronto, mas as regras entram só com amostras e revisão contra falsos positivos.
 - Validação manual do dono no Windows real (obrigatória antes do merge).
