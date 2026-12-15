@@ -157,7 +157,23 @@ def shadow_writer(path: str) -> Callable[[dict], None] | None:
     return _write
 
 
+def check_scan_paths(paths: list[str]) -> None:
+    """Caminho que nao existe ou pasta ilegivel e erro, nunca "0 alerta(s)": um typo no CI pareceria limpo."""
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        raise CliError("caminho nao encontrado: " + ", ".join(missing))
+    for p in paths:
+        if not os.path.isdir(p):
+            continue
+        try:
+            with os.scandir(p):
+                pass
+        except OSError as exc:
+            raise CliError(f"nao foi possivel ler {p}: {exc.strerror or exc}") from exc
+
+
 def cmd_scan(args) -> int:
+    check_scan_paths(args.paths)
     cfg = effective_config(args)
     clf, _ = build_classifier(cfg, for_scan=True)
     scanner = StaticScanner(cfg.rule_dirs, cfg.exclude, classifier=clf)

@@ -205,3 +205,41 @@ def test_quarentena_ligada_usa_os_limites_do_config(tmp_path):
     assert q.root == str(root) and q.retention_days == 7
     assert q.max_file_bytes == 3 * 1024 * 1024 and q.max_total_bytes == 5 * 1024 * 1024
     assert q.log.path == str(tmp_path / "d.jsonl") and q.trust.path == str(tmp_path / "t.json")
+
+
+# ------------------------------------------- caminho inexistente nao e resultado limpo
+def test_scan_de_caminho_inexistente_sai_com_1(tmp_path, capsys):
+    # um erro de digitacao num CI ou cron nao pode virar "0 alerta(s)" com codigo 0
+    assert cli.main(["scan", str(tmp_path / "nao-existe")]) == 1
+    err = capsys.readouterr().err
+    assert f"mandacaru: erro: caminho nao encontrado: {tmp_path / 'nao-existe'}" in err
+    assert "0 alerta(s)" not in err and "Traceback" not in err
+
+
+def test_scan_com_um_caminho_inexistente_entre_varios_nao_varre_nada(tmp_path, capsys):
+    ok = tmp_path / "ok"
+    ok.mkdir()
+    (ok / "x.ps1").write_text("powershell.exe -NoP -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBi\n")
+    assert cli.main(["scan", str(ok), str(tmp_path / "typo1"), str(tmp_path / "typo2")]) == 1
+    err = capsys.readouterr().err
+    assert "caminho nao encontrado:" in err and "typo1" in err and "typo2" in err
+    assert "alerta(s)" not in err  # falha antes de varrer: nao da meio resultado
+
+
+def test_scan_de_pasta_sem_permissao_de_leitura_sai_com_1(tmp_path, capsys, monkeypatch):
+    d = tmp_path / "trancada"
+    d.mkdir()
+    real = os.scandir
+
+    def negar(p="."):
+        if os.fspath(p) == str(d):
+            raise PermissionError(13, "Permission denied")
+        return real(p)
+    monkeypatch.setattr(cli.os, "scandir", negar)
+    assert cli.main(["scan", str(d)]) == 1
+    assert f"nao foi possivel ler {d}" in capsys.readouterr().err
+
+
+def test_scan_de_pasta_vazia_continua_limpo(tmp_path, capsys):
+    assert cli.main(["scan", str(tmp_path)]) == 0
+    assert "0 alerta(s)" in capsys.readouterr().err
