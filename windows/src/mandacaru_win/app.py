@@ -13,6 +13,7 @@ from typing import Callable
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QStandardPaths, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -130,6 +131,27 @@ def _default_info(text: str, parent=None) -> None:
     QMessageBox.information(parent, "Mandacaru — Análise de hash", text)
 
 
+def background_alert_text(findings) -> tuple[str, str, bool] | None:
+    """(título, texto, é_crítico) do aviso da varredura automática; None se não há achado Alto ou Crítico."""
+    graves = [f for f in findings if f.severity >= Severity.HIGH]
+    if not graves:
+        return None
+    n = len(graves)
+    crit = sum(1 for f in graves if f.severity >= Severity.CRITICAL)
+    altos = n - crit
+    if n == 1:
+        resumo = "1 arquivo suspeito (crítico)" if crit else "1 arquivo suspeito (severidade alta)"
+    elif crit == n:
+        resumo = f"{n} arquivos suspeitos, todos críticos"
+    elif crit == 0:
+        resumo = f"{n} arquivos suspeitos, todos de severidade alta"
+    else:
+        resumo = (f"{n} arquivos suspeitos: {crit} {'crítico' if crit == 1 else 'críticos'}, "
+                  f"{altos} de severidade alta")
+    title = "Mandacaru — Ameaça CRÍTICA encontrada" if crit else "Mandacaru — Arquivos suspeitos encontrados"
+    return title, f"A varredura automática encontrou {resumo}. Clique para revisar.", bool(crit)
+
+
 _SOURCE_NAMES = {"cymru": "Team Cymru MHR", "circl": "CIRCL hashlookup",
                  "malwarebazaar": "MalwareBazaar", "virustotal": "VirusTotal"}
 _STATUS_LABEL = {"achou": "encontrado", "nao_achou": "não encontrado", "erro": "erro"}
@@ -226,7 +248,11 @@ class MainWindow(QMainWindow):
             self._schedule_error = f"Não foi possível ler o agendamento ({e})."
         self._next_scheduled_run: datetime | None = None
         self._background_scan = False
-        self._bg_critical_alerted = False
+        # pior severidade já avisada na varredura automática em andamento (None = nenhum aviso ainda)
+        self._bg_alerted_sev: Severity | None = None
+        self._bg_alerts_sent = 0
+        # sem bandeja: o resumo espera a pessoa voltar para a janela
+        self._pending_alert: str | None = None
         self._force_quit = False
         self._tray: QSystemTrayIcon | None = None
         self._tray_notified = False
@@ -257,6 +283,8 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
             self._apply_theme()
+        elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._show_pending_alert()
 
     # ---------- interface ----------
     def _build_ui(self) -> None:
@@ -578,7 +606,8 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         self._background_scan = background
-        self._bg_critical_alerted = False
+        self._bg_alerted_sev = None
+        self._bg_alerts_sent = 0
         self._clear_results()
         self.progress.set_tone("normal")
         self.progress.setRange(0, 0)  # indeterminado até saber o total
@@ -651,16 +680,20 @@ class MainWindow(QMainWindow):
         self._items[f.path] = item
         self.tree.setItemWidget(item, 3, self._actions_widget(f.path))
         self._update_count()
-        # Em varredura em lotes no segundo plano, alerta imediatamente ao achar algo CRÍTICO.
-        if (self._background_scan and f.severity >= Severity.CRITICAL
-                and not self._bg_critical_alerted
+        # Na varredura automática, avisa na hora o primeiro achado Alto ou Crítico, e de novo se depois
+        # aparecer um Crítico. O resto vai no resumo do fim, para não encher a tela de avisos.
+        if (self._background_scan and f.severity >= Severity.HIGH
+                and (self._bg_alerted_sev is None or f.severity > self._bg_alerted_sev)
                 and self._tray is not None and self._tray.isVisible()):
-            self._bg_critical_alerted = True
-            motivo = f.alerts[0].summary if f.alerts else "Ameaça crítica"
+            self._bg_alerted_sev = f.severity
+            self._bg_alerts_sent += 1
+            critical = f.severity >= Severity.CRITICAL
+            motivo = f.alerts[0].summary if f.alerts else ("Ameaça crítica" if critical else "Arquivo suspeito")
             self._tray.showMessage(
-                "Mandacaru — Ameaça CRÍTICA detectada!",
+                "Mandacaru — Ameaça CRÍTICA detectada!" if critical
+                else "Mandacaru — Arquivo suspeito (severidade alta)",
                 f"{f.path.name}: {motivo}. Clique para revisar agora.",
-                QSystemTrayIcon.MessageIcon.Critical,
+                QSystemTrayIcon.MessageIcon.Critical if critical else QSystemTrayIcon.MessageIcon.Warning,
                 10000,
             )
 
@@ -723,22 +756,40 @@ class MainWindow(QMainWindow):
                 self.progress.setValue(0)
         self.progress.set_caption(scan_done_text(summary.files, total, summary.completed))
         self.statusBar().showMessage("Concluída" if summary.completed else "Interrompida")
-        if was_bg and summary.findings > 0 and self._tray is not None and self._tray.isVisible():
-            has_crit = any(f.severity >= Severity.CRITICAL for f in self.findings.values())
-            if has_crit and not self._bg_critical_alerted:
-                self._tray.showMessage(
-                    "Mandacaru — Ameaça CRÍTICA encontrada",
-                    f"A varredura em segundo plano encontrou {summary.findings} arquivo(s) suspeito(s) "
-                    "(incluindo alerta crítico). Clique para revisar.",
-                    QSystemTrayIcon.MessageIcon.Critical,
-                    10000,
-                )
+        if was_bg:
+            self._alert_background_summary()
         if self._pending_projeto:
             self.start_project_check(self._pending_projeto.pop(0), clear=False)
         self.scan_finished.emit(summary)
 
+    def _alert_background_summary(self) -> None:
+        """Resumo dos achados Altos e Críticos no fim da varredura automática.
+
+        Com bandeja, vai como notificação (a não ser que o aviso imediato já tenha dito tudo). Sem bandeja,
+        aparece na janela: na hora se ela estiver ativa, senão quando a pessoa voltar para o app.
+        """
+        res = background_alert_text(self.findings.values())
+        if res is None:
+            return
+        title, text, critical = res
+        if self._tray is not None and self._tray.isVisible():
+            graves = sum(1 for f in self.findings.values() if f.severity >= Severity.HIGH)
+            if graves > self._bg_alerts_sent:
+                self._tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Critical if critical
+                                       else QSystemTrayIcon.MessageIcon.Warning, 10000)
+            return
+        self._pending_alert = text.replace("Clique para revisar.", "Revise na aba Varredura.")
+        QApplication.alert(self, 0)  # pisca o ícone na barra de tarefas
+        if self.isActiveWindow():
+            self._show_pending_alert()
+
+    def _show_pending_alert(self) -> None:
+        text, self._pending_alert = self._pending_alert, None
+        if text:
+            self.notify(text)
+
     def _on_failed(self, msg: str) -> None:
-        self._background_scan = False
+        was_bg, self._background_scan = self._background_scan, False
         self._pending_projeto.clear()
         t, self._thread = self._thread, None
         if t is not None:
@@ -752,6 +803,8 @@ class MainWindow(QMainWindow):
         self.progress.set_caption("A varredura falhou")
         self.statusBar().showMessage("Falhou")
         self.notify(f"A varredura falhou: {msg}")
+        if was_bg:  # o que já foi achado antes da falha continua valendo
+            self._alert_background_summary()
         self.scan_finished.emit(ScanSummary(0.0, [], self._files, len(self.findings),
                                             0.0, False))
 
