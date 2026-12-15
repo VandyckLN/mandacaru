@@ -589,12 +589,12 @@ class MainWindow(QMainWindow):
             self.start_scan([Path(p)])
 
     def _pick_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta", str(Path.home()))
         if p:
             self.start_scan([Path(p)])
 
     def _pick_project(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta do projeto")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta do projeto", str(Path.home()))
         if p:
             self.start_project_check(Path(p))
 
@@ -1152,7 +1152,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
     def _pick_shred_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para destruir definitivamente")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para destruir definitivamente", str(Path.home()))
         if p:
             self.shred_target(Path(p))
 
@@ -1335,6 +1335,7 @@ class MainWindow(QMainWindow):
         """Lê e apaga requisições externas (`--scan` / `--shred`) e executa se a janela estiver livre."""
         scan_paths_req: list[Path] = []
         shred_paths_req: list[Path] = []
+        mostrar = False  # segunda instância sem argumentos: só trazer a janela (inclusive da bandeja)
         if not self._data.is_dir():
             return []
         for req in sorted(self._data.glob("scan-req-*.json")):
@@ -1348,11 +1349,16 @@ class MainWindow(QMainWindow):
                 pass
             if isinstance(raw, dict) and isinstance(raw.get("paths"), list):
                 action = raw.get("action", "scan")
+                mostrar = mostrar or action == "show"
                 dest = shred_paths_req if action == "shred" else scan_paths_req
                 for item in raw["paths"]:
                     if isinstance(item, str) and item.strip():
                         dest.append(Path(item))
         if not scan_paths_req and not shred_paths_req:
+            if mostrar:
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
             return []
         self.tabs.setCurrentIndex(0)
         self.showNormal()
@@ -1694,7 +1700,7 @@ class MainWindow(QMainWindow):
         self.refresh_tabs()
 
     def _pick_exclude_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para excluir da varredura")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para excluir da varredura", str(Path.home()))
         if p:
             self.add_excluded_folder(Path(p))
 
@@ -2425,7 +2431,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _pick_scheduled_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para monitorar")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para monitorar", str(Path.home()))
         if p:
             self.add_scheduled_folder(Path(p))
 

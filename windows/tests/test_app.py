@@ -471,6 +471,13 @@ def test_context_menu_scan_args_and_ipc_forwarding(app, tmp_path, scanner, ps_te
     assert received_shred == [alvo] and not shred_req.exists()
     assert sbox and sbox[0].completed and not alvo.exists()
 
+    # abrir de novo sem argumentos traz a janela escondida na bandeja, sem varrer nada
+    from mandacaru_win.__main__ import _forward_request
+    win.hide()
+    show_req = _forward_request(tmp_path / "dados", "show", [])
+    assert win.consume_scan_requests() == [] and not show_req.exists()
+    assert win.isVisible()
+
     iss = (Path(__file__).parents[1] / "installer.iss").read_text(encoding="utf-8")
     assert 'Name: "contextmenu"' in iss
     assert r'Software\Classes\Directory\shell\MandacaruScan\command' in iss

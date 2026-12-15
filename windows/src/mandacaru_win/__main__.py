@@ -164,6 +164,12 @@ def main() -> int:
                 return 0
             except OSError:
                 pass
+        else:
+            try:  # abrir de novo traz a janela que já roda (mesmo escondida na bandeja)
+                _forward_request(data, "show", [])
+                return 0
+            except OSError:
+                pass
         QMessageBox.information(None, "Mandacaru", "O Mandacaru já está em execução.")
         return 0
     win = MainWindow(data)
