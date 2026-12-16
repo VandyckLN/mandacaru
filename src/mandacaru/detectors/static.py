@@ -30,8 +30,16 @@ SCRIPT_EXT = {".py", ".ps1", ".psm1", ".js", ".mjs", ".vbs", ".sh", ".bash", ".b
 _SEV = {s.name: s for s in Severity}
 # texto, documentacao e log: descrevem tecnicas (agentes de pentest, transcricoes,
 # changelogs) sem executa-las, entao regras de tecnica valem no maximo MEDIUM
-TEXT_EXT = frozenset({".md", ".markdown", ".txt", ".jsonl", ".log", ".rst"})
+TEXT_EXT = frozenset({".md", ".markdown", ".txt", ".jsonl", ".log", ".rst", ".yaml", ".yml"})
 _REBAIXA_EXT = {"technique": TEXT_EXT, "note": TEXT_EXT - {".txt"}}
+# em binario de dados (cache do navegador, ModuleAnalysisCache do PowerShell) o texto
+# e so uma lista de nomes ou uma resposta HTTP guardada: nada ali roda, entao vale LOW
+_REBAIXA_BIN = {"technique", "note", "injection"}
+
+
+def _binario_de_dados(path: Path, data: bytes) -> bool:
+    """Sem extensao, com NUL no comeco e sem cabecalho de executavel (PE/ELF)."""
+    return not path.suffix and b"\0" in data[:4096] and not data.startswith((b"MZ", b"\x7fELF"))
 
 
 def shannon_entropy(data: bytes) -> float:
@@ -135,14 +143,20 @@ class StaticScanner:
     def scan_bytes(self, path: Path, data: bytes) -> list[Alert]:
         alerts: list[Alert] = []
         ext = path.suffix.lower()
+        binario = _binario_de_dados(path, data)
         for m in self.rules.match(data=data):
             meta = m.meta or {}
             sev = _SEV.get(str(meta.get("severity", "MEDIUM")).upper(), Severity.MEDIUM)
             evidence = {"path": str(path), "strings": sorted({s.identifier for s in m.strings})}
-            if sev > Severity.MEDIUM and ext in _REBAIXA_EXT.get(str(meta.get("category", "")), ()):
+            categoria = str(meta.get("category", ""))
+            if sev > Severity.MEDIUM and ext in _REBAIXA_EXT.get(categoria, ()):
                 evidence["severidade_original"] = sev.name
                 evidence["rebaixado"] = "arquivo de texto/documentacao: descreve a tecnica, nao a executa"
                 sev = Severity.MEDIUM
+            elif sev > Severity.LOW and binario and categoria in _REBAIXA_BIN:
+                evidence["severidade_original"] = sev.name
+                evidence["rebaixado"] = "arquivo binario de dados (cache), nao script nem executavel: o texto nele nao roda"
+                sev = Severity.LOW
             alerts.append(Alert(
                 rule=f"yara.{m.rule}",
                 severity=sev,
