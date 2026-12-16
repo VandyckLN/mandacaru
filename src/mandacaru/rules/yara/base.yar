@@ -3,7 +3,7 @@
   costumam repetir mesmo quando o codigo muda a cada geracao.
 
   meta.category define o rebaixamento em arquivos de texto (static.py):
-    "technique" -> no maximo MEDIUM em .md/.txt/.jsonl/.log/.rst/.yaml (docs e
+    "technique" -> no maximo MEDIUM em .md/.txt/.jsonl/.log/.rst/.yaml/.db (docs e
                    transcricoes descrevem ataques sem executa-los)
     "note"      -> idem, exceto .txt (formato tipico de nota de resgate)
     "injection" -> nunca rebaixada em texto (o texto e o proprio ataque)
@@ -20,7 +20,9 @@ rule EICAR_Test_File
     strings:
         $e = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
     condition:
-        $e
+        // o arquivo EICAR de verdade comeca pela string (ate 128 bytes); codigo e
+        // backups que so a citam, como um teste de antivirus, nao contam
+        $e in (0..8) and filesize < 1KB
 }
 
 rule Py_Exec_Decoded_Payload
