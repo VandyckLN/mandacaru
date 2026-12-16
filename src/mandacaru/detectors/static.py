@@ -62,8 +62,9 @@ _B64_BLOB = re.compile(rb"[A-Za-z0-9+/]{200,}={0,2}")
 _HEX_BLOB = re.compile(rb"(?:\\x[0-9a-fA-F]{2}){40,}")
 _CHR_CHAIN = re.compile(rb"(?:chr\(\d+\)\s*\+\s*){15,}|(?:\[char\]\s*\d+\s*\+\s*){15,}", re.I)
 _DECODE = re.compile(rb"(b64decode|atob\(|FromBase64String|decompress|fromhex|unescape\(|fromCharCode|\[char\])", re.I)
-# "Function(" so com F maiuscula: com re.I casava todo `function(` de JS comum
-_DYN_EXEC = re.compile(rb"\b(exec|eval|iex|invoke-expression|(?-i:Function)\(|setTimeout\(\s*['\"])", re.I)
+# "Function(" so com F maiuscula: com re.I casava todo `function(` de JS comum;
+# `.exec(` (RegExp do JS) e `execCommand` nao executam codigo
+_DYN_EXEC = re.compile(rb"(?<!\.)\b(exec\b|eval|iex|invoke-expression|(?-i:Function)\(|setTimeout\(\s*['\"])", re.I)
 # imagem/fonte embutida em JS/CSS minificado e base64 legitimo; data:text/javascript nao entra
 _DATA_URI_MEDIA = re.compile(rb"data:(?:image|font|audio|video)/[\w.+-]+;base64,[A-Za-z0-9+/]*={0,2}", re.I)
 

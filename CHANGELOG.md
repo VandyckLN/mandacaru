@@ -6,7 +6,7 @@ Mais falsos positivos eliminados, vistos numa varredura completa de uma pasta de
 
 - **EICAR**: `EICAR_Test_File` só vale para o arquivo EICAR de verdade (a string no início, arquivo com menos de 1 KB). Código ou backup que apenas cita a linha, como um `def test_eicar`, não dispara mais.
 - **Bancos SQLite**: `.db`, `.sqlite` e `.sqlite3` entram na lista de arquivos de texto da 0.8.4 (histórico de sessões de IA que cita comandos); regras de técnica valem no máximo MEDIUM neles.
-- **JavaScript minificado**: `heur.obfuscated_script` ignora imagens e fontes embutidas (`data:image/…;base64,…`, base64 legítimo de extensões do navegador) e deixa de tratar todo `function(` como execução dinâmica (só `Function(`, com F maiúsculo). Payload em `data:text/javascript`, `eval(atob(...))` e `new Function(...)` continuam detectados.
+- **JavaScript minificado**: `heur.obfuscated_script` ignora imagens e fontes embutidas (`data:image/…;base64,…`, base64 legítimo de extensões do navegador) e deixa de tratar como execução dinâmica todo `function(` (só `Function(`, com F maiúsculo), o `.exec(` de expressão regular e o `execCommand` do navegador. Payload em `data:text/javascript`, `eval(atob(...))` e `new Function(...)` continuam detectados.
 - Definições de agentes de segurança em Markdown (`name:`/`description:`/`tools:`) já saem no máximo MEDIUM desde a 0.8.4; ganharam teste de regressão. Quem ainda vê CRITICAL neles está numa build sem a 0.8.4.
 
 ## 0.8.4

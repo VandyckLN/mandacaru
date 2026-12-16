@@ -496,6 +496,21 @@ def test_function_minusculo_nao_e_execucao_dinamica(tmp_path, scanner):
     assert "heur.obfuscated_script" not in rules_of(scanner.scan_file(f))
 
 
+def test_regexp_exec_e_execcommand_nao_sao_execucao_dinamica(tmp_path, scanner):
+    # bundle de editor: tabela longa de letras/numeros, `re.exec(s)` e `document.execCommand`
+    tabela = "".join(f"tld{i}abc" for i in range(300))
+    f = tmp_path / "EditorImpl.js"
+    f.write_text(_js_minificado(f"var t=\"{tabela}\";var m=/x/.exec(s);document.execCommand('copy');"))
+    assert "heur.obfuscated_script" not in rules_of(scanner.scan_file(f))
+
+
+def test_exec_de_python_continua_contando(tmp_path, scanner):
+    blob = base64.b64encode(os.urandom(900)).decode()
+    f = tmp_path / "loader.py"
+    f.write_text(f"import base64\nd='{blob}'\nx=base64.b64decode(d)\nexec(x)\n")
+    assert "heur.obfuscated_script" in rules_of(scanner.scan_file(f))
+
+
 def test_js_ofuscado_de_verdade_continua_detectado(tmp_path, scanner):
     blob = base64.b64encode(os.urandom(900)).decode()
     f = tmp_path / "loader.js"
