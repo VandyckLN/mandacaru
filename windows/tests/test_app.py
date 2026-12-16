@@ -33,6 +33,7 @@ def make_win(tmp_path, scanner):
     win.msgs = []
     win.infos = []
     win.confirm = lambda _: True
+    win.confirm_ignore = lambda _: True
     win.notify = win.msgs.append
     win.info = win.infos.append
     return win
@@ -191,6 +192,7 @@ def test_declined_confirmation_changes_nothing(app, tmp_path, scanner, ps_text):
     win.quarantine_finding(f)
     assert f.exists() and f in win.findings
     win.confirm = lambda _: True
+    win.confirm_ignore = lambda _: True
     win.quarantine_finding(f)
     qid = Quarantine(tmp_path / "dados" / "quarantine").items()[0]["id"]
     win.confirm = lambda _: False
@@ -499,6 +501,7 @@ def test_shred_folder_in_ui_respects_confirmation(app, tmp_path, scanner):
     assert alvo.exists()
 
     win.confirm = lambda _: True
+    win.confirm_ignore = lambda _: True
     box = []
     loop = QEventLoop()
     win.shred_finished.connect(lambda s: (box.append(s), loop.quit()))

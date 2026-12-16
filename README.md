@@ -104,7 +104,8 @@ A precedência é **flag da linha de comando > arquivo > padrão**. Use `--confi
 ## Uso
 
 ```bash
-# varrer pastas (código de saída 2 se houver alerta HIGH ou CRITICAL: bom para CI)
+# varrer pastas (código de saída 2 se houver alerta HIGH ou CRITICAL: bom para CI;
+# caminho que não existe ou pasta sem permissão de leitura saem com 1, sem varrer nada)
 mandacaru scan ~/Downloads ./projeto
 
 # monitorar em tempo real (Downloads, Documentos, /tmp...); com sudo, usa eBPF

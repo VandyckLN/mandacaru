@@ -135,12 +135,55 @@ def _default_confirm(text: str, parent=None) -> bool:
     return QMessageBox.question(parent, "Mandacaru", text) == QMessageBox.StandardButton.Yes
 
 
+def _default_confirm_ignore(text: str, parent=None) -> bool:
+    """Pergunta do "Ignorar sempre": Cancelar é o botão padrão, então Enter ou Esc não confiam no arquivo."""
+    box = QMessageBox(QMessageBox.Icon.Warning, "Mandacaru", text, parent=parent)
+    ok = box.addButton("Ignorar sempre", QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is ok
+
+
+def ignore_question(f: Finding, copies: int) -> str:
+    """Texto da confirmação: o que foi achado e o que deixa de ser avisado ao confiar no conteúdo."""
+    motivo = f.alerts[0].summary if f.alerts else ""
+    sev = SEV_LABEL.get(f.severity, str(f.severity))
+    if copies == 0:
+        alcance = "Este arquivo não será mais avisado nas próximas varreduras."
+    else:
+        outras = "1 cópia" if copies == 1 else f"{copies} cópias"
+        alcance = (f"Este arquivo e {outras} com o mesmo conteúdo não serão mais avisados "
+                   "nas próximas varreduras.")
+    linhas = [f"Ignorar sempre \"{f.path.name}\"?", "", f"Severidade {sev}" + (f": {motivo}" if motivo else "."),
+              alcance, "", "Para voltar atrás depois, remova-o na aba Confiáveis."]
+    return "\n".join(linhas)
+
+
+UNDO_MS = 10_000  # tempo que a barra "Ignorado · Desfazer" fica na tela
+
+
 def _default_notify(text: str, parent=None) -> None:
     QMessageBox.warning(parent, "Mandacaru", text)
 
 
 def _default_info(text: str, parent=None) -> None:
     QMessageBox.information(parent, "Mandacaru — Análise de hash", text)
+
+
+def background_alert_text(findings) -> tuple[str, str, bool] | None:
+    """(título, texto, é_crítico) do aviso da varredura automática; None se não há achado Alto ou Crítico."""
+    graves = [f for f in findings if f.severity >= Severity.HIGH]
+    if not graves:
+        return None
+    n = len(graves)
+    crit = sum(1 for f in graves if f.severity >= Severity.CRITICAL)
+    partes = [t for c, t in ((crit, f"{crit} {'crítico' if crit == 1 else 'críticos'}"),
+                             (n - crit, f"{n - crit} de severidade alta")) if c]
+    resumo = f"{n} {'arquivo suspeito' if n == 1 else 'arquivos suspeitos'}: {', '.join(partes)}"
+    title = "Mandacaru — Ameaça CRÍTICA encontrada" if crit else "Mandacaru — Arquivos suspeitos encontrados"
+    return title, f"A varredura automática encontrou {resumo}. Clique para revisar.", bool(crit)
 
 
 _SOURCE_NAMES = {"cymru": "Team Cymru MHR", "circl": "CIRCL hashlookup",
@@ -183,6 +226,7 @@ class MainWindow(QMainWindow):
         self.resize(1100, 580)
         self.setAcceptDrops(True)
         self.confirm: Callable[[str], bool] = lambda t: _default_confirm(t, self)
+        self.confirm_ignore: Callable[[str], bool] = lambda t: _default_confirm_ignore(t, self)
         self.notify: Callable[[str], None] = lambda t: _default_notify(t, self)
         self.info: Callable[[str], None] = lambda t: _default_info(t, self)
         self.hash_analyzer: Callable[[str], AnalysisResult] | None = None
@@ -252,7 +296,10 @@ class MainWindow(QMainWindow):
             self._schedule_error = f"Não foi possível ler o agendamento ({e})."
         self._next_scheduled_run: datetime | None = None
         self._background_scan = False
-        self._bg_critical_alerted = False
+        # pior severidade já avisada na varredura automática em andamento (None = nenhum aviso ainda)
+        self._bg_alerted_sev: Severity | None = None
+        self._bg_alerts_sent = 0
+        self._undo: tuple[str, list[Finding]] | None = None  # último "Ignorar sempre": hash e linhas tiradas
         self._force_quit = False
         self._tray: QSystemTrayIcon | None = None
         self._tray_notified = False
@@ -348,6 +395,23 @@ class MainWindow(QMainWindow):
         pal_lay.addWidget(self.btn_shred_project)
         self.project_alert_bar.setVisible(False)
         lay.addWidget(self.project_alert_bar)
+
+        # aparece por alguns segundos depois de "Ignorar sempre"
+        self.undo_bar = QFrame()
+        self.undo_bar.setObjectName("undoBar")
+        ub = QHBoxLayout(self.undo_bar)
+        ub.setContentsMargins(8, 4, 8, 4)
+        self.lbl_undo = QLabel("")
+        self.btn_undo = style_button(QPushButton("Desfazer"), "neutral", compact=True)
+        self.btn_undo.clicked.connect(self.undo_ignore)
+        ub.addWidget(self.lbl_undo, 1)
+        ub.addWidget(self.btn_undo)
+        self.undo_bar.hide()
+        self._undo_timer = QTimer(self)
+        self._undo_timer.setSingleShot(True)
+        self._undo_timer.setInterval(UNDO_MS)
+        self._undo_timer.timeout.connect(self._hide_undo_bar)
+        lay.addWidget(self.undo_bar)
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)
@@ -666,7 +730,8 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         self._background_scan = background
-        self._bg_critical_alerted = False
+        self._bg_alerted_sev = None
+        self._bg_alerts_sent = 0
         self._clear_results()
         self.progress.set_tone("normal")
         self.progress.setRange(0, 0)  # indeterminado até saber o total
@@ -722,6 +787,10 @@ class MainWindow(QMainWindow):
         self.lbl_count.setText(f"{self._files} arquivos · {len(self.findings) + len(self._proj_items)} achados")
 
     def _on_found(self, f: Finding) -> None:
+        self._add_finding_row(f)
+        self._alert_background_finding(f)
+
+    def _add_finding_row(self, f: Finding) -> None:
         if f.path in self._items:
             self._remove_row(f.path)
         self.findings[f.path] = f
@@ -739,16 +808,22 @@ class MainWindow(QMainWindow):
         self._items[f.path] = item
         self.tree.setItemWidget(item, 3, self._actions_widget(f.path))
         self._update_count()
-        # Em varredura em lotes no segundo plano, alerta imediatamente ao achar algo CRÍTICO.
-        if (self._background_scan and f.severity >= Severity.CRITICAL
-                and not self._bg_critical_alerted
+
+    def _alert_background_finding(self, f: Finding) -> None:
+        # Na varredura automática, avisa na hora o primeiro achado Alto ou Crítico, e de novo se depois
+        # aparecer um Crítico. O resto vai no resumo do fim, para não encher a tela de avisos.
+        if (self._background_scan and f.severity >= Severity.HIGH
+                and (self._bg_alerted_sev is None or f.severity > self._bg_alerted_sev)
                 and self._tray is not None and self._tray.isVisible()):
-            self._bg_critical_alerted = True
-            motivo = f.alerts[0].summary if f.alerts else "Ameaça crítica"
+            self._bg_alerted_sev = f.severity
+            self._bg_alerts_sent += 1
+            critical = f.severity >= Severity.CRITICAL
+            motivo = f.alerts[0].summary if f.alerts else ("Ameaça crítica" if critical else "Arquivo suspeito")
             self._tray.showMessage(
-                "Mandacaru — Ameaça CRÍTICA detectada!",
+                "Mandacaru — Ameaça CRÍTICA detectada!" if critical
+                else "Mandacaru — Arquivo suspeito (severidade alta)",
                 f"{f.path.name}: {motivo}. Clique para revisar agora.",
-                QSystemTrayIcon.MessageIcon.Critical,
+                QSystemTrayIcon.MessageIcon.Critical if critical else QSystemTrayIcon.MessageIcon.Warning,
                 10000,
             )
         self._avaliar_automatico(f)
@@ -817,22 +892,32 @@ class MainWindow(QMainWindow):
                 self.progress.setValue(0)
         self.progress.set_caption(scan_done_text(summary.files, total, summary.completed))
         self.statusBar().showMessage("Concluída" if summary.completed else "Interrompida")
-        if was_bg and summary.findings > 0 and self._tray is not None and self._tray.isVisible():
-            has_crit = any(f.severity >= Severity.CRITICAL for f in self.findings.values())
-            if has_crit and not self._bg_critical_alerted:
-                self._tray.showMessage(
-                    "Mandacaru — Ameaça CRÍTICA encontrada",
-                    f"A varredura em segundo plano encontrou {summary.findings} arquivo(s) suspeito(s) "
-                    "(incluindo alerta crítico). Clique para revisar.",
-                    QSystemTrayIcon.MessageIcon.Critical,
-                    10000,
-                )
+        if was_bg:
+            self._alert_background_summary()
         if self._pending_projeto:
             self.start_project_check(self._pending_projeto.pop(0), clear=False)
         self.scan_finished.emit(summary)
 
+    def _alert_background_summary(self) -> None:
+        """Resumo dos achados Altos e Críticos no fim da varredura automática.
+
+        Com bandeja, vai como notificação (a não ser que o aviso imediato já tenha dito tudo). Sem bandeja,
+        vai numa caixa de aviso da janela, que espera a pessoa voltar.
+        """
+        res = background_alert_text(self.findings.values())
+        if res is None:
+            return
+        title, text, critical = res
+        if self._tray is not None and self._tray.isVisible():
+            graves = sum(1 for f in self.findings.values() if f.severity >= Severity.HIGH)
+            if graves > self._bg_alerts_sent:
+                self._tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Critical if critical
+                                       else QSystemTrayIcon.MessageIcon.Warning, 10000)
+            return
+        self.notify(text.replace("Clique para revisar.", "Revise na aba Varredura."))
+
     def _on_failed(self, msg: str) -> None:
-        self._background_scan = False
+        was_bg, self._background_scan = self._background_scan, False
         self._pending_projeto.clear()
         t, self._thread = self._thread, None
         if t is not None:
@@ -846,6 +931,8 @@ class MainWindow(QMainWindow):
         self.progress.set_caption("A varredura falhou")
         self.statusBar().showMessage("Falhou")
         self.notify(f"A varredura falhou: {msg}")
+        if was_bg:  # o que já foi achado antes da falha continua valendo
+            self._alert_background_summary()
         self.scan_finished.emit(ScanSummary(0.0, [], self._files, len(self.findings),
                                             0.0, False))
 
@@ -1399,14 +1486,49 @@ class MainWindow(QMainWindow):
         if self._trust is None:
             self.notify(self._trust_error or "Lista de confiança indisponível.")
             return
+        same = [x for x in self.findings.values() if x.sha256 == f.sha256]
+        # confiar num achado grave é a ação arriscada: pergunta, como a Quarentena já fazia
+        if f.severity >= Severity.HIGH and not self.confirm_ignore(ignore_question(f, len(same) - 1)):
+            return
         try:
             self._trust.add(f.sha256, path)
         except OSError as e:
             self.notify(f"Não foi possível salvar a lista de confiança: {e}")
             return
-        for p in [p for p, x in self.findings.items() if x.sha256 == f.sha256]:
-            self._remove_row(p)  # mesmo conteúdo em outros caminhos também some
+        for x in same:
+            self._remove_row(x.path)  # mesmo conteúdo em outros caminhos também some
         self.refresh_tabs()
+        self._show_undo_bar(f, same)
+
+    def _show_undo_bar(self, f: Finding, removed: list[Finding]) -> None:
+        self._undo = (f.sha256, removed)
+        extra = len(removed) - 1
+        copias = "" if extra == 0 else (" e 1 cópia" if extra == 1 else f" e {extra} cópias")
+        aviso = "Não será mais avisado." if extra == 0 else "Não serão mais avisados."
+        self.lbl_undo.setText(f"Ignorado: {f.path.name}{copias}. {aviso}")
+        self.undo_bar.show()
+        self._undo_timer.start()
+
+    def _hide_undo_bar(self) -> None:
+        self._undo_timer.stop()
+        self.undo_bar.hide()
+        self._undo = None
+
+    def undo_ignore(self) -> None:
+        """Desfaz o último "Ignorar sempre": tira o hash da lista de confiança e volta as linhas."""
+        if self._undo is None:
+            return
+        sha, removed = self._undo
+        try:
+            self._trust.remove(sha)
+        except OSError as e:
+            self.notify(f"Não foi possível desfazer: {e}")
+            return
+        self._hide_undo_bar()
+        for x in removed:
+            self._add_finding_row(x)
+        self.refresh_tabs()
+        self.statusBar().showMessage("Desfeito: o arquivo volta a ser avisado")
 
     def quarantine_finding(self, path: Path) -> None:
         f = self.findings.get(path)
