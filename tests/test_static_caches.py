@@ -34,7 +34,8 @@ def test_entrada_de_cache_do_navegador_vale_low(tmp_path, scanner):
 
 def test_module_analysis_cache_do_powershell_vale_low(tmp_path, scanner):
     f = tmp_path / "ModuleAnalysisCache"
-    nomes = ["Invoke-Expression", "Invoke-RestMethod", "Invoke-WebRequest", "-ExecutionPolicy Bypass", "-EncodedCommand"]
+    nomes = ["Invoke-Expression", "Invoke-RestMethod", "Invoke-WebRequest",
+             "-ExecutionPolicy Bypass", "-EncodedCommand"]
     f.write_bytes(CABECALHO + b"".join(n.encode() + b"\x00\x01\x00\x00" for n in nomes))
     got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
     assert got, "rebaixar, nao descartar"

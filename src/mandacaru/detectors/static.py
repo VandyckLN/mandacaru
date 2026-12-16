@@ -155,7 +155,8 @@ class StaticScanner:
                 sev = Severity.MEDIUM
             elif sev > Severity.LOW and binario and categoria in _REBAIXA_BIN:
                 evidence["severidade_original"] = sev.name
-                evidence["rebaixado"] = "arquivo binario de dados (cache), nao script nem executavel: o texto nele nao roda"
+                evidence["rebaixado"] = ("arquivo binario de dados (cache), nao script nem executavel: "
+                                         "o texto nele nao roda")
                 sev = Severity.LOW
             alerts.append(Alert(
                 rule=f"yara.{m.rule}",
