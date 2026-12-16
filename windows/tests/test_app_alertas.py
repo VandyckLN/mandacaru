@@ -76,7 +76,7 @@ def run_background(win, findings):
 def test_texto_do_resumo_conta_so_altos_e_criticos():
     assert background_alert_text([finding("a", Severity.MEDIUM), finding("b", Severity.LOW)]) is None
     title, text, critical = background_alert_text([finding("a", Severity.HIGH)])
-    assert not critical and "1 arquivo suspeito (severidade alta)" in text and "CRÍTICA" not in title
+    assert not critical and "1 arquivo suspeito: 1 de severidade alta" in text and "CRÍTICA" not in title
     title, text, critical = background_alert_text(
         [finding("a", Severity.CRITICAL), finding("b", Severity.HIGH), finding("c", Severity.HIGH),
          finding("d", Severity.MEDIUM)])
@@ -85,9 +85,9 @@ def test_texto_do_resumo_conta_so_altos_e_criticos():
 
 
 def test_texto_do_resumo_com_todos_da_mesma_severidade():
-    assert "2 arquivos suspeitos, todos críticos" in background_alert_text(
+    assert "2 arquivos suspeitos: 2 críticos." in background_alert_text(
         [finding("a", Severity.CRITICAL), finding("b", Severity.CRITICAL)])[1]
-    assert "2 arquivos suspeitos, todos de severidade alta" in background_alert_text(
+    assert "2 arquivos suspeitos: 2 de severidade alta." in background_alert_text(
         [finding("a", Severity.HIGH), finding("b", Severity.HIGH)])[1]
 
 
@@ -126,29 +126,17 @@ def test_varredura_manual_nao_usa_a_bandeja(app, tmp_path, scanner):
 
 
 # ---------------------------------------------------------------- sem bandeja
-def test_sem_bandeja_o_aviso_aparece_ao_abrir_o_app(app, tmp_path, scanner):
+def test_sem_bandeja_o_resumo_aparece_na_janela(app, tmp_path, scanner):
     win = make_win(tmp_path, scanner, tray=False)
-    win.isActiveWindow = lambda: False
-    run_background(win, [finding("a.sh", Severity.HIGH), finding("b.sh", Severity.HIGH)])
-    assert win.msgs == []  # janela fechada ou em segundo plano: guarda para quando a pessoa voltar
-    win.isActiveWindow = lambda: True
-    QCoreApplication.sendEvent(win, QEvent(QEvent.Type.ActivationChange))
-    assert len(win.msgs) == 1 and "2 arquivos suspeitos" in win.msgs[0]
-    QCoreApplication.sendEvent(win, QEvent(QEvent.Type.ActivationChange))
-    assert len(win.msgs) == 1  # mostrado uma vez só
+    run_background(win, [finding("a.sh", Severity.HIGH), finding("b.ps1", Severity.CRITICAL)])
+    assert len(win.msgs) == 1  # só o resumo do fim, sem um aviso por achado
+    assert "2 arquivos suspeitos: 1 crítico, 1 de severidade alta" in win.msgs[0]
+    assert "aba Varredura" in win.msgs[0]
 
 
-def test_sem_bandeja_e_com_a_janela_ativa_mostra_na_hora(app, tmp_path, scanner):
+def test_sem_bandeja_falha_ainda_avisa_o_que_ja_foi_achado(app, tmp_path, scanner):
     win = make_win(tmp_path, scanner, tray=False)
-    win.isActiveWindow = lambda: True
-    run_background(win, [finding("a.ps1", Severity.CRITICAL)])
-    assert len(win.msgs) == 1 and "crítico" in win.msgs[0]
-
-
-def test_falha_posterior_nao_apaga_aviso_pendente(app, tmp_path, scanner):
-    win = make_win(tmp_path, scanner, tray=False)
-    win.isActiveWindow = lambda: False
-    run_background(win, [finding("a.sh", Severity.HIGH)])
-    assert win._pending_alert
-    win._on_failed("disco sumiu")  # uma falha depois não apaga o aviso que a pessoa ainda não viu
-    assert win._pending_alert
+    win._background_scan = True
+    win._on_found(finding("a.sh", Severity.HIGH))
+    win._on_failed("disco sumiu")
+    assert any("1 arquivo suspeito" in m for m in win.msgs)

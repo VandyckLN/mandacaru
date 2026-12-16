@@ -13,7 +13,6 @@ from typing import Callable
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QStandardPaths, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -167,16 +166,9 @@ def background_alert_text(findings) -> tuple[str, str, bool] | None:
         return None
     n = len(graves)
     crit = sum(1 for f in graves if f.severity >= Severity.CRITICAL)
-    altos = n - crit
-    if n == 1:
-        resumo = "1 arquivo suspeito (crítico)" if crit else "1 arquivo suspeito (severidade alta)"
-    elif crit == n:
-        resumo = f"{n} arquivos suspeitos, todos críticos"
-    elif crit == 0:
-        resumo = f"{n} arquivos suspeitos, todos de severidade alta"
-    else:
-        resumo = (f"{n} arquivos suspeitos: {crit} {'crítico' if crit == 1 else 'críticos'}, "
-                  f"{altos} de severidade alta")
+    partes = [t for c, t in ((crit, f"{crit} {'crítico' if crit == 1 else 'críticos'}"),
+                             (n - crit, f"{n - crit} de severidade alta")) if c]
+    resumo = f"{n} {'arquivo suspeito' if n == 1 else 'arquivos suspeitos'}: {', '.join(partes)}"
     title = "Mandacaru — Ameaça CRÍTICA encontrada" if crit else "Mandacaru — Arquivos suspeitos encontrados"
     return title, f"A varredura automática encontrou {resumo}. Clique para revisar.", bool(crit)
 
@@ -281,8 +273,6 @@ class MainWindow(QMainWindow):
         # pior severidade já avisada na varredura automática em andamento (None = nenhum aviso ainda)
         self._bg_alerted_sev: Severity | None = None
         self._bg_alerts_sent = 0
-        # sem bandeja: o resumo espera a pessoa voltar para a janela
-        self._pending_alert: str | None = None
         self._undo: tuple[str, list[Finding]] | None = None  # último "Ignorar sempre": hash e linhas tiradas
         self._force_quit = False
         self._tray: QSystemTrayIcon | None = None
@@ -314,8 +304,6 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
             self._apply_theme()
-        elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
-            self._show_pending_alert()
 
     # ---------- interface ----------
     def _build_ui(self) -> None:
@@ -820,7 +808,7 @@ class MainWindow(QMainWindow):
         """Resumo dos achados Altos e Críticos no fim da varredura automática.
 
         Com bandeja, vai como notificação (a não ser que o aviso imediato já tenha dito tudo). Sem bandeja,
-        aparece na janela: na hora se ela estiver ativa, senão quando a pessoa voltar para o app.
+        vai numa caixa de aviso da janela, que espera a pessoa voltar.
         """
         res = background_alert_text(self.findings.values())
         if res is None:
@@ -832,15 +820,7 @@ class MainWindow(QMainWindow):
                 self._tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Critical if critical
                                        else QSystemTrayIcon.MessageIcon.Warning, 10000)
             return
-        self._pending_alert = text.replace("Clique para revisar.", "Revise na aba Varredura.")
-        QApplication.alert(self, 0)  # pisca o ícone na barra de tarefas
-        if self.isActiveWindow():
-            self._show_pending_alert()
-
-    def _show_pending_alert(self) -> None:
-        text, self._pending_alert = self._pending_alert, None
-        if text:
-            self.notify(text)
+        self.notify(text.replace("Clique para revisar.", "Revise na aba Varredura."))
 
     def _on_failed(self, msg: str) -> None:
         was_bg, self._background_scan = self._background_scan, False
@@ -1315,9 +1295,6 @@ class MainWindow(QMainWindow):
         if self._undo is None:
             return
         sha, removed = self._undo
-        if self._trust is None:
-            self.notify(self._trust_error or "Lista de confiança indisponível.")
-            return
         try:
             self._trust.remove(sha)
         except OSError as e:
