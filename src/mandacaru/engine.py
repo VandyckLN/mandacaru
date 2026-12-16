@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, TextIO
 
+from .alert_ids import ensure_identity
 from .detectors.behavior import BehaviorEngine
 from .detectors.static import SCRIPT_EXT, StaticScanner
 from .events import Alert, Event, Severity
@@ -18,6 +19,14 @@ if TYPE_CHECKING:
     from .quarantine import Case, IsolateResult, Quarantine
 
 AlertSink = Callable[[Alert], None]
+
+
+def publish(sinks: Sequence[AlertSink], alert: Alert) -> None:
+    """Da ID ao alerta e entrega a todos os sinks. Todo alerta do monitor sai por aqui, inclusive os que nao
+    passam pelo Engine (aviso do classificador, achados do scan de CVEs), para o veredito ter sempre um ID."""
+    ensure_identity(alert)
+    for s in sinks:
+        s(alert)
 
 
 def jsonl_sink(fh: TextIO) -> AlertSink:
@@ -82,8 +91,7 @@ class Engine:
         self._recent[key] = now
         if len(self._recent) > 10_000:
             self._recent = {k: v for k, v in self._recent.items() if now - v < self.dedup_seconds}
-        for s in self.sinks:
-            s(alert)
+        publish(self.sinks, alert)
         return True
 
     def _watched(self, path: str) -> bool:

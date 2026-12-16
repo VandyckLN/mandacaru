@@ -19,6 +19,7 @@ def test_config_de_exemplo_e_valido():
     assert cfg == Config(ebpf=True, min_severity=Severity.LOW,
                          json_path="/var/log/mandacaru/alerts.jsonl",
                          socket_path="/run/mandacaru/alerts.sock",
+                         db_path="/var/lib/mandacaru/alerts/alerts.db",
                          rule_dirs=("/etc/mandacaru/rules.d",))
     assert "uso NAO comercial" in (ROOT / "packaging" / "config.toml").read_text()
 
@@ -114,6 +115,14 @@ def test_service_tem_state_directory_e_escrita_em_home():
                                                                 "ProtectHome=tmpfs", "ReadWritePaths="))]
     assert ("ExecStartPre=+/usr/bin/install -d -m 0750 -o root -g mandacaru /var/lib/mandacaru/quarantine"
             in unit)
+
+
+def test_banco_de_alertas_fica_isolado_so_para_root():
+    unit = (ROOT / "debian" / "mandacaru.service").read_text()
+    assert "ExecStartPre=+/usr/bin/install -d -m 0700 -o root -g root /var/lib/mandacaru/alerts" in unit
+    cfg = load_config(ROOT / "packaging" / "config.toml")
+    assert cfg.db_path == "/var/lib/mandacaru/alerts/alerts.db"
+    assert not cfg.db_path.startswith("/var/lib/mandacaru/quarantine")
 
 
 def test_timer_de_limpeza_diario_persistente():

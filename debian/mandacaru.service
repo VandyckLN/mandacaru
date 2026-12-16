@@ -8,6 +8,8 @@ Type=simple
 Environment=PYTHONUNBUFFERED=1
 # quarentena: /var/lib/mandacaru/quarantine (root:mandacaru 0750); o + roda como root antes do servico
 ExecStartPre=+/usr/bin/install -d -m 0750 -o root -g mandacaru /var/lib/mandacaru/quarantine
+# banco de alertas: /var/lib/mandacaru/alerts (root:root 0700), separado da quarentena; so o servico abre
+ExecStartPre=+/usr/bin/install -d -m 0700 -o root -g root /var/lib/mandacaru/alerts
 ExecStart=/usr/bin/mandacaru --config /etc/mandacaru/config.toml monitor
 Restart=on-failure
 RestartSec=5

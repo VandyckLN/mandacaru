@@ -35,6 +35,7 @@ class Config:
     min_severity: Severity = Severity.LOW
     json_path: str | None = None
     socket_path: str | None = None
+    db_path: str | None = None
     rule_dirs: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
     quarantine: bool = True
@@ -114,7 +115,7 @@ def _severity(value, key: str) -> Severity:
 _SCHEMA = {
     "monitor": {"paths": ("watch_paths", _str_list), "ebpf": ("ebpf", _bool)},
     "alerts": {"min_severity": ("min_severity", _severity), "json": ("json_path", _str),
-               "socket": ("socket_path", _str)},
+               "socket": ("socket_path", _str), "db": ("db_path", _str)},
     "rules": {"dirs": ("rule_dirs", _str_list)},
     "exclude": {"paths": ("exclude", _str_list)},
     "quarantine": {"enabled": ("quarantine", _bool),

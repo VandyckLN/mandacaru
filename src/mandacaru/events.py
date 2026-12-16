@@ -44,6 +44,8 @@ class Alert:
     mitre: list[str] = field(default_factory=list)
     ts: float = field(default_factory=time.time)
     quarantine_id: str | None = None  # caso aberto quando o arquivo foi isolado
+    id: str | None = None             # ULID dado quando o alerta sai do motor (alert_ids.ensure_identity)
+    fingerprint: str | None = None    # hash de regra + alvo, para agrupar repetidos e o escopo regra_hash
 
     def to_json(self) -> str:
         d = asdict(self)

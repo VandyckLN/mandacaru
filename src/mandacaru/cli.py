@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import __version__, ml
 from .alert_socket import socket_sink
+from .alert_store import AlertStore, store_sink
 from .atualizacoes.cli import add_parser as add_atualizacoes_parser
 from .collectors import ebpf
 from .collectors.fsmon import FileMonitor
@@ -22,7 +23,7 @@ from .collectors.procmon import ProcessMonitor
 from .config import DEFAULT_PATH, Config, ConfigError, load_config
 from .decisions import DEFAULT_LOG, DecisionLog
 from .detectors.static import StaticScanner
-from .engine import AlertSink, Engine, console_sink, jsonl_sink
+from .engine import AlertSink, Engine, console_sink, jsonl_sink, publish
 from .events import Alert, Severity
 from .ml.cli import add_parser as add_ml_parser
 from .projeto.cli import add_parser as add_projeto_parser
@@ -207,11 +208,21 @@ def start_process_collector(q: queue.Queue, use_ebpf: bool) -> tuple[str, Callab
 
 
 def build_sinks(cfg: Config) -> tuple[list[AlertSink], list[Callable[[], None]]]:
-    """Sinks do monitor (console, jsonl, socket) e as funcoes que os encerram."""
+    """Sinks do monitor (console, jsonl, banco, socket) e as funcoes que os encerram."""
     sinks: list[AlertSink] = [console_sink(cfg.min_severity)]
     stops: list[Callable[[], None]] = []
     if cfg.json_path:
         sinks.append(jsonl_sink(open_alert_log(cfg.json_path)))
+    if cfg.db_path:
+        try:
+            store = AlertStore(cfg.db_path, log=DecisionLog(DEFAULT_LOG), forbidden_roots=(DEFAULT_DIR,))
+        except (OSError, sqlite3.Error) as exc:
+            # sem banco o EDR continua protegendo; so a triagem (ID, estado, veredito) fica sem historico
+            print(f"[mandacaru] banco de alertas desligado: {exc}", file=sys.stderr)
+        else:
+            sinks.append(store_sink(store))
+            stops.append(store.close)
+            print(f"[mandacaru] banco de alertas: {cfg.db_path}", file=sys.stderr)
     if cfg.socket_path:
         try:
             sink, stop = socket_sink(cfg.socket_path, cfg.min_severity)
@@ -269,8 +280,7 @@ def cmd_monitor(args) -> int:
         print(f"[mandacaru] classificador de IA: modo {clf.mode}, modelos: {ids}", file=sys.stderr)
     shadow = shadow_writer(ml.SHADOW_LOG) if clf is not None and clf.mode == "shadow" else None
     if ml_alert is not None:
-        for s in sinks:
-            s(ml_alert)
+        publish(sinks, ml_alert)
     engine = Engine(sinks, scanner=StaticScanner(cfg.rule_dirs, cfg.exclude, classifier=clf, shadow_sink=shadow),
                     quarantine=quarantine,
                     quarantine_min_severity=cfg.quarantine_min_severity, watch_paths=paths,
@@ -287,7 +297,7 @@ def cmd_monitor(args) -> int:
     done = threading.Event()
     if cfg.vuln_enabled:
         # achados do scan diario de CVEs (servico mandacaru-vuln-scan) entram nos mesmos sinks
-        publisher = VulnReportPublisher(lambda a: [s(a) for s in sinks])
+        publisher = VulnReportPublisher(lambda a: publish(sinks, a))
         threading.Thread(target=publisher.run, args=(done,), daemon=True).start()
     signal.signal(signal.SIGINT, lambda *_: done.set())
     if hasattr(signal, "SIGTERM"):
