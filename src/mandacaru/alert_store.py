@@ -283,7 +283,7 @@ class AlertStore:
     def _alert_row(self, alert_id: str) -> dict | None:
         cur = self._db.execute(f"SELECT {', '.join(_ALERT_COLS)} FROM alertas WHERE id = ?", (alert_id,))
         r = cur.fetchone()
-        return dict(zip(_ALERT_COLS, r)) if r else None
+        return dict(zip(_ALERT_COLS, r, strict=True)) if r else None
 
     @staticmethod
     def _public_alert(row: dict) -> dict:
@@ -302,7 +302,7 @@ class AlertStore:
             hist = self._db.execute(f"SELECT {', '.join(_VEREDITO_COLS)} FROM vereditos WHERE alert_id = ? "
                                     "ORDER BY seq", (alert_id,)).fetchall()
         d = self._public_alert(row)
-        d["vereditos"] = [dict(zip(_VEREDITO_COLS, h)) for h in hist]
+        d["vereditos"] = [dict(zip(_VEREDITO_COLS, h, strict=True)) for h in hist]
         d["estado"] = d["vereditos"][-1]["veredito"] if hist else "novo"
         return d
 
@@ -342,7 +342,7 @@ class AlertStore:
             rows = self._db.execute(sql, (*args, limite)).fetchall()
         out = []
         for r in rows:
-            d = dict(zip(cols, r[:-1]))
+            d = dict(zip(cols, r[:-1], strict=True))
             d["severity"] = Severity(d["severity"]).name
             d["mitre"] = json.loads(d["mitre"])
             d["estado"] = r[-1]
@@ -433,7 +433,7 @@ class AlertStore:
         prev = GENESIS
         hashes = set()
         for r in rows:
-            v = dict(zip(_VEREDITO_COLS, r))
+            v = dict(zip(_VEREDITO_COLS, r, strict=True))
             if v["hash_anterior"] != prev:
                 return Verificacao(False, len(rows), "cadeia quebrada (veredito removido ou fora de ordem)", v["seq"])
             if _hash_veredito(v) != v["hash"]:

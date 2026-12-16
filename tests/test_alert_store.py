@@ -6,8 +6,7 @@ import sqlite3
 import pytest
 
 from mandacaru.alert_ids import ULID_RE, ensure_identity, fingerprint, new_ulid
-from mandacaru.alert_store import (MAX_EVIDENCIA, MAX_TEXTO, AlertStore, BancoInseguro, VereditoRecusado,
-                                   store_sink)
+from mandacaru.alert_store import MAX_EVIDENCIA, MAX_TEXTO, AlertStore, BancoInseguro, VereditoRecusado, store_sink
 from mandacaru.config import load_config
 from mandacaru.decisions import DecisionLog
 from mandacaru.events import Alert, Severity
