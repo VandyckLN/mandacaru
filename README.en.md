@@ -79,7 +79,8 @@ Precedence is **command-line flag > file > default**. Use `--config PATH` for a 
 ## Usage
 
 ```bash
-# scan folders (exit code 2 if there is a HIGH or CRITICAL alert: good for CI)
+# scan folders (exit code 2 if there is a HIGH or CRITICAL alert: good for CI;
+# a path that does not exist or a folder that can't be read exits with 1 and scans nothing)
 mandacaru scan ~/Downloads ./projeto
 
 # monitor in real time (Downloads, Documents, /tmp...); with sudo, uses eBPF

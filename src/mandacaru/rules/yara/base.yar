@@ -3,9 +3,12 @@
   costumam repetir mesmo quando o codigo muda a cada geracao.
 
   meta.category define o rebaixamento em arquivos de texto (static.py):
-    "technique" -> no maximo MEDIUM em .md/.txt/.jsonl/.log/.rst (docs e
+    "technique" -> no maximo MEDIUM em .md/.txt/.jsonl/.log/.rst/.yaml/.db (docs e
                    transcricoes descrevem ataques sem executa-los)
     "note"      -> idem, exceto .txt (formato tipico de nota de resgate)
+    "injection" -> nunca rebaixada em texto (o texto e o proprio ataque)
+  Em binario de dados sem extensao (cache do navegador, ModuleAnalysisCache)
+  as tres categorias valem no maximo LOW.
   Regras sem category (familia, hash, as do usuario) nunca sao rebaixadas.
 */
 
@@ -17,7 +20,9 @@ rule EICAR_Test_File
     strings:
         $e = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
     condition:
-        $e
+        // o arquivo EICAR de verdade comeca pela string (ate 128 bytes); codigo e
+        // backups que so a citam, como um teste de antivirus, nao contam
+        $e in (0..8) and filesize < 1KB
 }
 
 rule Py_Exec_Decoded_Payload
@@ -108,6 +113,7 @@ rule Prompt_Injection_Instructions
         description = "Instrucoes de prompt injection embutidas em arquivo (ataque a agentes de IA)"
         severity = "MEDIUM"
         mitre = "T1204"
+        category = "injection"
     strings:
         $i1 = "ignore all previous instructions" nocase
         $i2 = "ignore previous instructions" nocase
@@ -190,6 +196,7 @@ rule Prompt_Injection_Hidden_Unicode
         description = "Texto oculto com caracteres Unicode Tags (possivel prompt injection invisivel)"
         severity = "MEDIUM"
         mitre = "T1027,T1204"
+        category = "injection"
     strings:
         // sequencia longa (12+) de caracteres U+E0000..U+E007F (acima de emojis de bandeira, que usam ate 7)
         $tags = /(\xf3\xa0\x80[\x80-\xbf]|\xf3\xa0\x81[\x80-\xbf]){12,}/

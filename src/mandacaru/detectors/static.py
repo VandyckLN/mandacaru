@@ -29,9 +29,19 @@ MAX_BYTES = 8 * 1024 * 1024          # nao le arquivos gigantes inteiros
 SCRIPT_EXT = {".py", ".ps1", ".psm1", ".js", ".mjs", ".vbs", ".sh", ".bash", ".bat", ".cmd", ".php", ".rb", ".pl"}
 _SEV = {s.name: s for s in Severity}
 # texto, documentacao e log: descrevem tecnicas (agentes de pentest, transcricoes,
-# changelogs) sem executa-las, entao regras de tecnica valem no maximo MEDIUM
-TEXT_EXT = frozenset({".md", ".markdown", ".txt", ".jsonl", ".log", ".rst"})
+# changelogs) sem executa-las, entao regras de tecnica valem no maximo MEDIUM.
+# Bancos SQLite (.db) guardam o mesmo tipo de texto, como o historico de sessoes de IA
+TEXT_EXT = frozenset({".md", ".markdown", ".txt", ".jsonl", ".log", ".rst", ".yaml", ".yml",
+                      ".db", ".sqlite", ".sqlite3"})
 _REBAIXA_EXT = {"technique": TEXT_EXT, "note": TEXT_EXT - {".txt"}}
+# em binario de dados (cache do navegador, ModuleAnalysisCache do PowerShell) o texto
+# e so uma lista de nomes ou uma resposta HTTP guardada: nada ali roda, entao vale LOW
+_REBAIXA_BIN = {"technique", "note", "injection"}
+
+
+def _binario_de_dados(path: Path, data: bytes) -> bool:
+    """Sem extensao, com NUL no comeco e sem cabecalho de executavel (PE/ELF)."""
+    return not path.suffix and b"\0" in data[:4096] and not data.startswith((b"MZ", b"\x7fELF"))
 
 
 def shannon_entropy(data: bytes) -> float:
@@ -61,13 +71,19 @@ _B64_BLOB = re.compile(rb"[A-Za-z0-9+/]{200,}={0,2}")
 _HEX_BLOB = re.compile(rb"(?:\\x[0-9a-fA-F]{2}){40,}")
 _CHR_CHAIN = re.compile(rb"(?:chr\(\d+\)\s*\+\s*){15,}|(?:\[char\]\s*\d+\s*\+\s*){15,}", re.I)
 _DECODE = re.compile(rb"(b64decode|atob\(|FromBase64String|decompress|fromhex|unescape\(|fromCharCode|\[char\])", re.I)
-_DYN_EXEC = re.compile(rb"\b(exec|eval|iex|invoke-expression|Function\(|setTimeout\(\s*['\"])", re.I)
+# "Function(" so com F maiuscula: com re.I casava todo `function(` de JS comum;
+# `.exec(` (RegExp do JS) e `execCommand` nao executam codigo
+_DYN_EXEC = re.compile(rb"(?<!\.)\b(exec\b|eval|iex|invoke-expression|(?-i:Function)\(|setTimeout\(\s*['\"])", re.I)
+# imagem/fonte embutida em JS/CSS minificado e base64 legitimo; data:text/javascript nao entra
+_DATA_URI_MEDIA = re.compile(rb"data:(?:image|font|audio|video)/[\w.+-]+;base64,[A-Za-z0-9+/]*={0,2}", re.I)
 
 
 def script_heuristics(path: Path, data: bytes) -> list[Alert]:
     alerts: list[Alert] = []
     if path.suffix.lower() not in SCRIPT_EXT:
         return alerts
+    size = len(data)
+    data = _DATA_URI_MEDIA.sub(b"", data)
     reasons: list[str] = []
     score = 0
     encoded = 0
@@ -102,7 +118,7 @@ def script_heuristics(path: Path, data: bytes) -> list[Alert]:
     # codigo minificado comum tem linhas longas e eval, mas nao os tres juntos
     if encoded and score >= 4 and _DECODE.search(data) and _DYN_EXEC.search(data):
         sev = Severity.HIGH if score >= 5 else Severity.MEDIUM
-        if len(data) > 256 * 1024:
+        if size > 256 * 1024:
             # bundles grandes (webpack/vite) embutem base64 legitimo; rebaixa
             sev = Severity.LOW
             reasons.append("arquivo grande (provavel bundle): severidade rebaixada")
@@ -135,14 +151,23 @@ class StaticScanner:
     def scan_bytes(self, path: Path, data: bytes) -> list[Alert]:
         alerts: list[Alert] = []
         ext = path.suffix.lower()
+        binario = _binario_de_dados(path, data)
         for m in self.rules.match(data=data):
             meta = m.meta or {}
             sev = _SEV.get(str(meta.get("severity", "MEDIUM")).upper(), Severity.MEDIUM)
             evidence = {"path": str(path), "strings": sorted({s.identifier for s in m.strings})}
-            if sev > Severity.MEDIUM and ext in _REBAIXA_EXT.get(str(meta.get("category", "")), ()):
+            # family + auto_contain: o modo misto do Windows só contém sozinho regras de família
+            evidence.update({k: meta[k] for k in ("family", "auto_contain") if k in meta})
+            categoria = str(meta.get("category", ""))
+            if sev > Severity.MEDIUM and ext in _REBAIXA_EXT.get(categoria, ()):
                 evidence["severidade_original"] = sev.name
                 evidence["rebaixado"] = "arquivo de texto/documentacao: descreve a tecnica, nao a executa"
                 sev = Severity.MEDIUM
+            elif sev > Severity.LOW and binario and categoria in _REBAIXA_BIN:
+                evidence["severidade_original"] = sev.name
+                evidence["rebaixado"] = ("arquivo binario de dados (cache), nao script nem executavel: "
+                                         "o texto nele nao roda")
+                sev = Severity.LOW
             alerts.append(Alert(
                 rule=f"yara.{m.rule}",
                 severity=sev,
