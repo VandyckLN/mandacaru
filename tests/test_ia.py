@@ -8,6 +8,7 @@ from mandacaru.alert_socket import alert_line
 from mandacaru.detectors.static import StaticScanner
 from mandacaru.events import Alert, Severity
 from mandacaru.ia.alertas import publico, ultimos
+from mandacaru.ia.cliente import IaError, perguntar
 from mandacaru.ia.mcp import serve
 from mandacaru.quarantine import Case, Quarantine
 
@@ -177,3 +178,113 @@ def test_erro_interno_vira_iserror(tmp_path):
             yield
     err, dados = _resultado(conversa([_call(1, "varrer", {"caminho": str(tmp_path)})], scanner_factory=Quebrado)[0])
     assert err and "RuntimeError" in dados["erro"]
+
+
+# --- Tarefa 3: cliente de chat ---
+
+URL = {"MANDACARU_IA_URL": "https://x/v1/", "MANDACARU_IA_MODELO": "m1"}
+
+
+class HttpFalso:
+    def __init__(self, status=200, corpo=None):
+        self.status = status
+        self.corpo = corpo if corpo is not None else json.dumps(
+            {"choices": [{"message": {"role": "assistant", "content": "resposta"}}]}).encode()
+        self.reqs = []
+
+    def __call__(self, req, timeout):
+        self.reqs.append((req, timeout))
+        return self.status, self.corpo
+
+
+def test_desligado_sem_url():
+    with pytest.raises(IaError, match="MANDACARU_IA_URL"):
+        perguntar("oi", [], {}, http=HttpFalso())
+
+
+def test_exige_modelo():
+    with pytest.raises(IaError, match="MANDACARU_IA_MODELO"):
+        perguntar("oi", [], {"MANDACARU_IA_URL": "https://x/v1"}, http=HttpFalso())
+
+
+@pytest.mark.parametrize("url", ["http://exemplo.com/v1", "ftp://x/v1", "x/v1", "http://localhost.exemplo.com/v1"])
+def test_recusa_url_insegura(url):
+    with pytest.raises(IaError, match="https"):
+        perguntar("oi", [], {"MANDACARU_IA_URL": url, "MANDACARU_IA_MODELO": "m"}, http=HttpFalso())
+
+
+@pytest.mark.parametrize("url", ["http://localhost:11434/v1", "http://127.0.0.1/v1", "http://[::1]:8080/v1"])
+def test_aceita_http_local(url):
+    http = HttpFalso()
+    assert perguntar("oi", [], {"MANDACARU_IA_URL": url, "MANDACARU_IA_MODELO": "m"}, http=http) == "resposta"
+
+
+def test_corpo_formato_openai():
+    http = HttpFalso()
+    assert perguntar("o que e isso?", [], {**URL, "MANDACARU_IA_CHAVE": "K"}, http=http) == "resposta"
+    req, timeout = http.reqs[0]
+    assert req.full_url == "https://x/v1/chat/completions" and req.get_method() == "POST" and timeout == 120
+    body = json.loads(req.data)
+    assert body["model"] == "m1"
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert "o que e isso?" in body["messages"][1]["content"]
+    assert req.get_header("Authorization") == "Bearer K"
+    assert req.get_header("Content-type") == "application/json"
+
+
+def test_sem_chave_sem_authorization():
+    http = HttpFalso()
+    perguntar("oi", [], URL, http=http)
+    assert http.reqs[0][0].get_header("Authorization") is None
+
+
+def test_alertas_vao_sem_evidence():
+    http = HttpFalso()
+    perguntar("explique", [publico(Alert("yara.X", Severity.HIGH, "achado", {"cmd": "segredo"}))], URL, http=http)
+    conteudo = json.loads(http.reqs[0][0].data)["messages"][1]["content"]
+    assert "yara.X" in conteudo and "segredo" not in conteudo and "evidence" not in conteudo
+
+
+def test_erro_http_nao_vaza_chave():
+    http = HttpFalso(401, b'{"error": "chave SEGREDO123 invalida"}')
+    with pytest.raises(IaError) as e:
+        perguntar("oi", [], {**URL, "MANDACARU_IA_CHAVE": "SEGREDO123"}, http=http)
+    assert "401" in str(e.value) and "SEGREDO123" not in str(e.value)
+
+
+@pytest.mark.parametrize("corpo", [b'{"error": {"message": "x"}}', b"nao json", b'{"choices": []}',
+                                   b'{"choices": [{"message": {"content": null}}]}'])
+def test_resposta_inesperada(corpo):
+    with pytest.raises(IaError, match="resposta inesperada"):
+        perguntar("oi", [], URL, http=HttpFalso(200, corpo))
+
+
+def test_redirect_vira_status(monkeypatch):
+    import urllib.error
+
+    from mandacaru.ia import cliente
+
+    class Opener:
+        def open(self, req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", {}, io.BytesIO(b""))
+    monkeypatch.setattr(cliente, "_OPENER", Opener())
+    with pytest.raises(IaError, match="302"):
+        perguntar("oi", [], URL)
+
+
+def test_opener_nao_segue_redirect():
+    import urllib.request
+
+    from mandacaru.ia import cliente
+    req = urllib.request.Request("https://x/v1/chat/completions", data=b"{}", headers={"Authorization": "Bearer K"})
+    h = next(h for h in cliente._OPENER.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+    assert h.redirect_request(req, None, 302, "Found", {}, "https://outro/") is None
+
+
+def test_falha_de_rede_vira_iaerror():
+    import urllib.error
+
+    def http(req, timeout):
+        raise urllib.error.URLError("sem rota")
+    with pytest.raises(IaError, match="sem rota"):
+        perguntar("oi", [], URL, http=http)
