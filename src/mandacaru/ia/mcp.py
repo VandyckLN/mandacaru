@@ -1,0 +1,164 @@
+"""Servidor MCP por stdio: o cliente de IA (Claude, Gemini CLI, Codex...) roda `mandacaru ia mcp` como processo filho.
+
+Sem porta aberta: so quem iniciou o processo fala com ele. Todas as ferramentas so leem; nada isola, restaura
+ou apaga. stdout e so do protocolo (JSON-RPC 2.0, uma mensagem por linha); avisos vao para stderr.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+from collections.abc import Callable
+from typing import TextIO
+
+from .. import __version__
+from ..detectors.static import StaticScanner
+from ..events import Severity
+from ..quarantine import Quarantine
+from .alertas import publico, ultimos
+
+PROTOCOLOS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MAX_ALERTAS = 200
+
+FERRAMENTAS = [
+    {"name": "alertas",
+     "description": "Ultimos alertas do monitor do Mandacaru (regra, severidade, resumo, MITRE), do mais antigo ao "
+                    "mais recente.",
+     "inputSchema": {"type": "object", "properties": {
+         "n": {"type": "integer", "minimum": 1, "maximum": MAX_ALERTAS, "default": 50},
+         "severidade_minima": {"type": "string", "enum": [s.name for s in Severity], "default": "LOW"}}}},
+    {"name": "quarentena",
+     "description": "Arquivos isolados na quarentena do Mandacaru: hash, regra, severidade, estado e veredito da "
+                    "analise de reputacao, se houver.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "varrer",
+     "description": "Varre um arquivo ou pasta com as regras do Mandacaru (YARA, heuristicas e classificador). So "
+                    f"le: nao isola nem grava nada. Devolve no maximo {MAX_ALERTAS} alertas.",
+     "inputSchema": {"type": "object", "properties": {"caminho": {"type": "string"}}, "required": ["caminho"]}},
+]
+
+_CAMPOS_CASO = ("id", "sha256", "size", "rule", "severity", "summary", "state", "quarantined_at")
+
+
+class _ArgInvalido(ValueError):
+    pass
+
+
+class _ParamsInvalidos(ValueError):
+    pass
+
+
+class _MetodoDesconhecido(LookupError):
+    pass
+
+
+def _alertas(args: dict, alertas_path: str | None, **_) -> dict:
+    n = args.get("n", 50)
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_ALERTAS:
+        raise _ArgInvalido(f"n deve ser um inteiro de 1 a {MAX_ALERTAS}")
+    sev = args.get("severidade_minima", "LOW")
+    if not isinstance(sev, str) or sev.upper() not in Severity.__members__:
+        raise _ArgInvalido(f"severidade_minima deve ser uma de {', '.join(Severity.__members__)}")
+    if not alertas_path:
+        return {"alertas": [], "aviso": "nenhum arquivo de alertas configurado: defina [alerts] json no config.toml"}
+    try:
+        return {"alertas": ultimos(alertas_path, n, Severity[sev.upper()])}
+    except FileNotFoundError:
+        return {"alertas": [], "aviso": f"{alertas_path} ainda nao existe: o monitor nao gravou alertas"}
+
+
+def _quarentena(args: dict, quarentena: Quarantine, **_) -> dict:
+    casos = []
+    for c in quarentena.list():
+        # original_path, uid e gid ficam de fora: trazem nome de usuario e dados da conta
+        d = {k: getattr(c, k) for k in _CAMPOS_CASO}
+        if isinstance(c.analysis, dict) and c.analysis.get("verdict"):
+            d["veredito"] = c.analysis["verdict"]
+        casos.append(d)
+    return {"casos": casos}
+
+
+def _varrer(args: dict, scanner: Callable[[], StaticScanner], **_) -> dict:
+    caminho = args.get("caminho")
+    if not isinstance(caminho, str) or not caminho:
+        raise _ArgInvalido("caminho deve ser um texto")
+    if not os.path.exists(caminho):
+        raise _ArgInvalido(f"caminho nao encontrado: {caminho}")
+    achados = list(itertools.islice(scanner().scan_tree(caminho), MAX_ALERTAS + 1))
+    return {"alertas": [publico(a) for a in achados[:MAX_ALERTAS]], "truncado": len(achados) > MAX_ALERTAS}
+
+
+_HANDLERS = {"alertas": _alertas, "quarentena": _quarentena, "varrer": _varrer}
+
+
+def _chamar(params, ctx: dict) -> dict:
+    if not isinstance(params, dict) or params.get("name") not in _HANDLERS:
+        raise _ParamsInvalidos("ferramenta desconhecida")
+    args = params.get("arguments")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise _ParamsInvalidos("arguments deve ser um objeto")
+    try:
+        dados, erro = _HANDLERS[params["name"]](args, **ctx), False
+    except _ArgInvalido as e:
+        dados, erro = {"erro": str(e)}, True
+    except Exception as e:  # noqa: BLE001 - a ferramenta nunca derruba o servidor
+        dados, erro = {"erro": f"{type(e).__name__}: {e}"}, True
+    return {"content": [{"type": "text", "text": json.dumps(dados)}], "isError": erro}
+
+
+def _resultado(msg: dict, ctx: dict):
+    metodo, params = msg.get("method"), msg.get("params")
+    if metodo == "initialize":
+        pedida = params.get("protocolVersion") if isinstance(params, dict) else None
+        return {"protocolVersion": pedida if pedida in PROTOCOLOS else PROTOCOLOS[0],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "mandacaru", "version": __version__}}
+    if metodo == "ping":
+        return {}
+    if metodo == "tools/list":
+        return {"tools": FERRAMENTAS}
+    if metodo == "tools/call":
+        return _chamar(params, ctx)
+    raise _MetodoDesconhecido(metodo)
+
+
+def serve(entrada: TextIO, saida: TextIO, *, alertas_path: str | None, quarentena: Quarantine,
+          scanner_factory: Callable[[], StaticScanner]) -> None:
+    """Atende mensagens ate o fim da entrada."""
+    cache: list[StaticScanner] = []
+
+    def scanner() -> StaticScanner:
+        if not cache:  # carregar as regras demora: so no primeiro `varrer`
+            cache.append(scanner_factory())
+        return cache[0]
+
+    ctx = {"alertas_path": alertas_path, "quarentena": quarentena, "scanner": scanner}
+
+    def envia(d: dict) -> None:
+        # ensure_ascii: nome de arquivo com bytes invalidos (surrogates) nao quebra a escrita no stdout
+        saida.write(json.dumps({"jsonrpc": "2.0", **d}) + "\n")
+        saida.flush()
+
+    for linha in entrada:
+        if not linha.strip():
+            continue
+        try:
+            msg = json.loads(linha)
+        except ValueError:
+            envia({"id": None, "error": {"code": -32700, "message": "JSON invalido"}})
+            continue
+        if not isinstance(msg, dict):
+            envia({"id": None, "error": {"code": -32600, "message": "mensagem invalida"}})
+            continue
+        if "id" not in msg or "method" not in msg:
+            continue  # notificacao (ou resposta do cliente): nao tem resposta
+        try:
+            envia({"id": msg["id"], "result": _resultado(msg, ctx)})
+        except _MetodoDesconhecido:
+            envia({"id": msg["id"], "error": {"code": -32601, "message": "metodo desconhecido"}})
+        except _ParamsInvalidos as e:
+            envia({"id": msg["id"], "error": {"code": -32602, "message": str(e)}})
+        except Exception as e:  # noqa: BLE001 - o servidor segue atendendo
+            envia({"id": msg["id"], "error": {"code": -32603, "message": type(e).__name__}})
