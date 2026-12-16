@@ -288,3 +288,44 @@ def test_falha_de_rede_vira_iaerror():
         raise urllib.error.URLError("sem rota")
     with pytest.raises(IaError, match="sem rota"):
         perguntar("oi", [], URL, http=http)
+
+
+# --- Tarefa 4: CLI ---
+
+def test_mcp_desligado_sem_variavel(monkeypatch, capsys):
+    from mandacaru.cli import main
+    monkeypatch.delenv("MANDACARU_MCP", raising=False)
+    assert main(["ia", "mcp"]) == 1
+    assert "MANDACARU_MCP=1" in capsys.readouterr().err
+
+
+def test_mcp_ligado_responde():
+    from mandacaru.cli import build_parser
+    from mandacaru.ia.cli import cmd_ia
+    args = build_parser().parse_args(["ia", "mcp"])
+    saida = io.StringIO()
+    assert cmd_ia(args, env={"MANDACARU_MCP": "1"}, stdin=io.StringIO(_req(1, "tools/list") + "\n"), stdout=saida) == 0
+    assert {t["name"] for t in json.loads(saida.getvalue())["result"]["tools"]} == {"alertas", "quarentena", "varrer"}
+
+
+def test_perguntar_desligado(monkeypatch, capsys):
+    from mandacaru.cli import main
+    monkeypatch.delenv("MANDACARU_IA_URL", raising=False)
+    assert main(["ia", "perguntar", "oi"]) == 1
+    assert "MANDACARU_IA_URL" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("n", ["201", "-1", "x"])
+def test_perguntar_alertas_fora_da_faixa(n):
+    from mandacaru.cli import build_parser
+    with pytest.raises(SystemExit) as e:
+        build_parser().parse_args(["ia", "perguntar", "oi", "--alertas", n])
+    assert e.value.code == 2
+
+
+def test_perguntar_com_alertas_sem_arquivo(monkeypatch, capsys):
+    from mandacaru.cli import main
+    monkeypatch.setenv("MANDACARU_IA_URL", "https://x/v1")
+    monkeypatch.setenv("MANDACARU_IA_MODELO", "m")
+    assert main(["ia", "perguntar", "oi", "--alertas", "5"]) == 1
+    assert "[alerts] json" in capsys.readouterr().err

@@ -4,6 +4,8 @@
 
 Mais falsos positivos eliminados, vistos numa varredura completa de uma pasta de usuário no Windows.
 
+- **IA: consultar e perguntar (desligado por padrão)**: `mandacaru ia mcp` é um servidor MCP por stdio, sem porta aberta e só de leitura, para Claude, Gemini CLI, Codex e outros clientes consultarem alertas e quarentena e pedirem uma varredura. Liga com `MANDACARU_MCP=1`. `mandacaru ia perguntar` manda uma pergunta, e com `--alertas N` os últimos alertas sem evidência, a qualquer provedor no formato de chat da OpenAI (OpenAI, Gemini, Anthropic, Ollama). Liga com `MANDACARU_IA_URL`, `MANDACARU_IA_MODELO` e, se precisar, `MANDACARU_IA_CHAVE`. Exige `https` fora de localhost e não segue redirecionamento. Veja o [README](README.md#ia-consultar-e-perguntar-desligado-por-padrão) e a [política de privacidade](PRIVACY.md).
+
 - **EICAR**: `EICAR_Test_File` só vale para o arquivo EICAR de verdade (a string no início, arquivo com menos de 1 KB). Código ou backup que apenas cita a linha, como um `def test_eicar`, não dispara mais.
 - **Bancos SQLite**: `.db`, `.sqlite` e `.sqlite3` entram na lista de arquivos de texto da 0.8.4 (histórico de sessões de IA que cita comandos); regras de técnica valem no máximo MEDIUM neles.
 - **JavaScript minificado**: `heur.obfuscated_script` ignora imagens e fontes embutidas (`data:image/…;base64,…`, base64 legítimo de extensões do navegador) e deixa de tratar como execução dinâmica todo `function(` (só `Function(`, com F maiúsculo), o `.exec(` de expressão regular e o `execCommand` do navegador. Payload em `data:text/javascript`, `eval(atob(...))` e `new Function(...)` continuam detectados.
