@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import time
 from collections.abc import Callable
 from typing import TextIO
 
@@ -19,6 +20,8 @@ from .alertas import publico, ultimos
 
 PROTOCOLOS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_ALERTAS = 200
+# o servidor atende uma mensagem por vez: varrer / ou C:\ sem prazo o travaria
+MAX_SEGUNDOS = 60
 
 FERRAMENTAS = [
     {"name": "alertas",
@@ -33,9 +36,14 @@ FERRAMENTAS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "varrer",
      "description": "Varre um arquivo ou pasta com as regras do Mandacaru (YARA, heuristicas e classificador). So "
-                    f"le: nao isola nem grava nada. Devolve no maximo {MAX_ALERTAS} alertas.",
+                    f"le: nao isola nem grava nada. Devolve no maximo {MAX_ALERTAS} alertas e para em "
+                    f"{MAX_SEGUNDOS} s.",
      "inputSchema": {"type": "object", "properties": {"caminho": {"type": "string"}}, "required": ["caminho"]}},
 ]
+
+# sem arquivo pode ser config sem a chave ou config que este usuario nao le (0640 root): nunca um "tudo limpo"
+SEM_ARQUIVO_DE_ALERTAS = ("arquivo de alertas desconhecido: defina [alerts] json no config.toml, ou de a este usuario "
+                          "permissao de ler o config (grupo mandacaru) ou use --config")
 
 _CAMPOS_CASO = ("id", "sha256", "size", "rule", "severity", "summary", "state", "quarantined_at")
 
@@ -60,7 +68,7 @@ def _alertas(args: dict, alertas_path: str | None, **_) -> dict:
     if not isinstance(sev, str) or sev.upper() not in Severity.__members__:
         raise _ArgInvalido(f"severidade_minima deve ser uma de {', '.join(Severity.__members__)}")
     if not alertas_path:
-        return {"alertas": [], "aviso": "nenhum arquivo de alertas configurado: defina [alerts] json no config.toml"}
+        return {"alertas": [], "aviso": SEM_ARQUIVO_DE_ALERTAS}
     try:
         return {"alertas": ultimos(alertas_path, n, Severity[sev.upper()])}
     except FileNotFoundError:
@@ -68,6 +76,11 @@ def _alertas(args: dict, alertas_path: str | None, **_) -> dict:
 
 
 def _quarentena(args: dict, quarentena: Quarantine, **_) -> dict:
+    # Quarantine.list() devolve [] sem pasta ou sem permissao: avisar, para nao parecer quarentena vazia
+    if not os.path.isdir(quarentena.root):
+        return {"casos": [], "aviso": f"pasta da quarentena nao existe: {quarentena.root}"}
+    if not os.access(quarentena.root, os.R_OK | os.X_OK):
+        return {"casos": [], "aviso": f"sem permissao para ler {quarentena.root}: entre no grupo mandacaru"}
     casos = []
     for c in quarentena.list():
         # original_path, uid e gid ficam de fora: trazem nome de usuario e dados da conta
@@ -84,8 +97,21 @@ def _varrer(args: dict, scanner: Callable[[], StaticScanner], **_) -> dict:
         raise _ArgInvalido("caminho deve ser um texto")
     if not os.path.exists(caminho):
         raise _ArgInvalido(f"caminho nao encontrado: {caminho}")
-    achados = list(itertools.islice(scanner().scan_tree(caminho), MAX_ALERTAS + 1))
-    return {"alertas": [publico(a) for a in achados[:MAX_ALERTAS]], "truncado": len(achados) > MAX_ALERTAS}
+    limite = time.monotonic() + MAX_SEGUNDOS
+    estourou: list[bool] = []
+
+    def parar() -> bool:
+        if time.monotonic() > limite:
+            estourou.append(True)
+            return True
+        return False
+
+    achados = list(itertools.islice(scanner().scan_tree(caminho, parar=parar), MAX_ALERTAS + 1))
+    r = {"alertas": [publico(a) for a in achados[:MAX_ALERTAS]],
+         "truncado": len(achados) > MAX_ALERTAS or bool(estourou)}
+    if estourou:
+        r["aviso"] = f"prazo de {MAX_SEGUNDOS} s esgotado: a pasta nao foi varrida inteira"
+    return r
 
 
 _HANDLERS = {"alertas": _alertas, "quarentena": _quarentena, "varrer": _varrer}

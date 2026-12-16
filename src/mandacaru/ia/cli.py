@@ -11,7 +11,7 @@ from ..events import Severity
 from ..quarantine import DEFAULT_DIR, Quarantine
 from .alertas import ultimos
 from .cliente import IaError, perguntar
-from .mcp import MAX_ALERTAS, serve
+from .mcp import MAX_ALERTAS, SEM_ARQUIVO_DE_ALERTAS, serve
 
 
 def _n_alertas(texto: str) -> int:
@@ -37,6 +37,7 @@ def add_parser(sub) -> None:
 
 def cmd_ia(args, env=os.environ, stdin=None, stdout=None) -> int:
     from ..cli import CliError, build_classifier  # import local: cli.py importa este modulo
+    from ..projeto.cli import _tolerar_codificacao
     cfg = load_config(args.config)
     if args.iacmd == "mcp":
         if env.get("MANDACARU_MCP") != "1":
@@ -54,11 +55,12 @@ def cmd_ia(args, env=os.environ, stdin=None, stdout=None) -> int:
     alertas: list[dict] = []
     if args.alertas:
         if not cfg.json_path:
-            raise CliError("--alertas precisa do arquivo de alertas: defina [alerts] json no config.toml")
+            raise CliError("--alertas: " + SEM_ARQUIVO_DE_ALERTAS)
         try:
             alertas = ultimos(cfg.json_path, args.alertas, Severity.LOW)
         except OSError as e:
             raise CliError(f"nao foi possivel ler {cfg.json_path}: {e.strerror or e}") from None
+    _tolerar_codificacao()  # resposta de modelo traz seta e emoji; stdout redirecionado no Windows e cp1252
     try:
         print(perguntar(args.pergunta, alertas, env), file=stdout or sys.stdout)
     except IaError as e:

@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from http.client import HTTPException
 from typing import Callable
 
 from .. import __version__
@@ -50,6 +51,10 @@ def _endpoint(env: Mapping[str, str]) -> str:
     partes = urllib.parse.urlsplit(url)
     if not (partes.scheme == "https" or (partes.scheme == "http" and partes.hostname in _LOCAIS)):
         raise IaError("MANDACARU_IA_URL precisa usar https (http so para localhost)")
+    try:
+        partes.port  # noqa: B018 - a propriedade levanta ValueError com porta invalida
+    except ValueError:
+        raise IaError("MANDACARU_IA_URL tem uma porta invalida") from None
     return url.rstrip("/") + "/chat/completions"
 
 
@@ -72,7 +77,7 @@ def perguntar(pergunta: str, alertas: list[dict], env: Mapping[str, str], http: 
     req = urllib.request.Request(url, data=json.dumps(corpo).encode(), headers=headers, method="POST")
     try:
         status, resposta = http(req, TIMEOUT)
-    except OSError as e:
+    except (OSError, HTTPException) as e:  # HTTPException: IncompleteRead e afins nao sao OSError
         motivo = getattr(e, "reason", None) or type(e).__name__
         raise IaError(f"nao foi possivel falar com o provedor: {motivo}") from None
     if status != 200:

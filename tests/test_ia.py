@@ -117,7 +117,7 @@ def test_mensagem_que_nao_e_objeto():
 
 def test_alertas_sem_arquivo_configurado():
     err, dados = _resultado(conversa([_call(1, "alertas", {})])[0])
-    assert not err and "[alerts] json" in dados["aviso"] and dados["alertas"] == []
+    assert not err and "[alerts] json" in dados["aviso"] and "permissao" in dados["aviso"] and dados["alertas"] == []
 
 
 @pytest.mark.parametrize("args", [{"n": 0}, {"n": 201}, {"n": "x"}, {"n": True}, {"severidade_minima": "XX"}])
@@ -164,7 +164,7 @@ def test_varrer_caminho_invalido(args):
 
 def test_varrer_limita_200(tmp_path):
     class Falso:
-        def scan_tree(self, _):
+        def scan_tree(self, _, **kw):
             for i in range(300):
                 yield Alert(f"r{i}", Severity.HIGH, "s")
     err, dados = _resultado(conversa([_call(1, "varrer", {"caminho": str(tmp_path)})], scanner_factory=Falso)[0])
@@ -173,7 +173,7 @@ def test_varrer_limita_200(tmp_path):
 
 def test_erro_interno_vira_iserror(tmp_path):
     class Quebrado:
-        def scan_tree(self, _):
+        def scan_tree(self, _, **kw):
             raise RuntimeError("boom")
             yield
     err, dados = _resultado(conversa([_call(1, "varrer", {"caminho": str(tmp_path)})], scanner_factory=Quebrado)[0])
@@ -292,26 +292,26 @@ def test_falha_de_rede_vira_iaerror():
 
 # --- Tarefa 4: CLI ---
 
-def test_mcp_desligado_sem_variavel(monkeypatch, capsys):
+def test_mcp_desligado_sem_variavel(monkeypatch, capsys, cfg_vazio):
     from mandacaru.cli import main
     monkeypatch.delenv("MANDACARU_MCP", raising=False)
-    assert main(["ia", "mcp"]) == 1
+    assert main(["--config", cfg_vazio, "ia", "mcp"]) == 1
     assert "MANDACARU_MCP=1" in capsys.readouterr().err
 
 
-def test_mcp_ligado_responde():
+def test_mcp_ligado_responde(cfg_vazio):
     from mandacaru.cli import build_parser
     from mandacaru.ia.cli import cmd_ia
-    args = build_parser().parse_args(["ia", "mcp"])
+    args = build_parser().parse_args(["--config", cfg_vazio, "ia", "mcp"])
     saida = io.StringIO()
     assert cmd_ia(args, env={"MANDACARU_MCP": "1"}, stdin=io.StringIO(_req(1, "tools/list") + "\n"), stdout=saida) == 0
     assert {t["name"] for t in json.loads(saida.getvalue())["result"]["tools"]} == {"alertas", "quarentena", "varrer"}
 
 
-def test_perguntar_desligado(monkeypatch, capsys):
+def test_perguntar_desligado(monkeypatch, capsys, cfg_vazio):
     from mandacaru.cli import main
     monkeypatch.delenv("MANDACARU_IA_URL", raising=False)
-    assert main(["ia", "perguntar", "oi"]) == 1
+    assert main(["--config", cfg_vazio, "ia", "perguntar", "oi"]) == 1
     assert "MANDACARU_IA_URL" in capsys.readouterr().err
 
 
@@ -323,9 +323,65 @@ def test_perguntar_alertas_fora_da_faixa(n):
     assert e.value.code == 2
 
 
-def test_perguntar_com_alertas_sem_arquivo(monkeypatch, capsys):
+def test_perguntar_com_alertas_sem_arquivo(monkeypatch, capsys, cfg_vazio):
     from mandacaru.cli import main
     monkeypatch.setenv("MANDACARU_IA_URL", "https://x/v1")
     monkeypatch.setenv("MANDACARU_IA_MODELO", "m")
-    assert main(["ia", "perguntar", "oi", "--alertas", "5"]) == 1
+    assert main(["--config", cfg_vazio, "ia", "perguntar", "oi", "--alertas", "5"]) == 1
     assert "[alerts] json" in capsys.readouterr().err
+
+
+# --- correcoes da revisao final ---
+
+@pytest.fixture
+def cfg_vazio(tmp_path):
+    p = tmp_path / "vazio.toml"
+    p.write_text("", encoding="utf-8")
+    return str(p)
+
+
+def test_quarentena_pasta_inexistente_avisa():
+    err, dados = _resultado(conversa([_call(1, "quarentena")])[0])
+    assert not err and dados["casos"] == [] and "nao existe" in dados["aviso"]
+
+
+def test_quarentena_sem_permissao_avisa(tmp_path, monkeypatch):
+    from mandacaru.ia import mcp
+    monkeypatch.setattr(mcp.os, "access", lambda *a, **k: False)
+    err, dados = _resultado(conversa([_call(1, "quarentena")], quarentena=Quarantine(tmp_path))[0])
+    assert not err and dados["casos"] == [] and "permissao" in dados["aviso"]
+
+
+def test_varrer_prazo_estourado(tmp_path, monkeypatch):
+    from mandacaru.ia import mcp
+    (tmp_path / "eicar.txt").write_text(EICAR, encoding="ascii")
+    monkeypatch.setattr(mcp, "MAX_SEGUNDOS", -1)
+    err, dados = _resultado(conversa([_call(1, "varrer", {"caminho": str(tmp_path)})])[0])
+    assert not err and dados["alertas"] == [] and dados["truncado"] is True and "prazo" in dados["aviso"]
+
+
+def test_excecao_do_http_client_vira_iaerror():
+    import http.client
+
+    def quebra(req, timeout):
+        raise http.client.IncompleteRead(b"")
+    with pytest.raises(IaError, match="IncompleteRead"):
+        perguntar("oi", [], URL, http=quebra)
+
+
+def test_porta_invalida_vira_iaerror():
+    with pytest.raises(IaError, match="MANDACARU_IA_URL"):
+        perguntar("oi", [], {"MANDACARU_IA_URL": "https://x:abc/v1", "MANDACARU_IA_MODELO": "m"}, http=HttpFalso())
+
+
+def test_resposta_com_caractere_fora_do_cp1252(monkeypatch, cfg_vazio):
+    import sys
+
+    from mandacaru.cli import main
+    from mandacaru.ia import cli as ia_cli
+    buf = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(buf, encoding="cp1252"))
+    monkeypatch.setattr(ia_cli, "perguntar", lambda *a, **k: "seta → e \U0001F600")
+    assert main(["--config", cfg_vazio, "ia", "perguntar", "oi"]) == 0
+    sys.stdout.flush()
+    assert b"seta \\u2192" in buf.getvalue()
