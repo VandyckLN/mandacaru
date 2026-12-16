@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cole no projeto da SignPath como artifact configuration "instalador".
+     O artefato e o zip que o upload-artifact gera com o Mandacaru-<versao>-setup.exe na raiz. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Mandacaru-*-setup.exe" product-name="Mandacaru" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

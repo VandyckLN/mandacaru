@@ -8,6 +8,12 @@ AppId={{4BD6D780-A6BE-4442-846C-08744EAC3233}
 AppName=Mandacaru
 AppVersion={#MyAppVersion}
 AppPublisher=Vandyck Diniz
+; A SignPath exige nome do produto e versão iguais em todo binário assinado
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoProductName=Mandacaru
+VersionInfoCompany=Vandyck Diniz
+VersionInfoCopyright=© 2026 Vandyck Diniz. Licença GPL-3.0.
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
