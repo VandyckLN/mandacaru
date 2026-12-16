@@ -19,6 +19,8 @@ DEFAULT_LOG = "/var/log/mandacaru/decisions.jsonl"
 ACTIONS = {
     "isolar", "nao_isolado", "ignorado_confiavel", "analisar", "manter", "confiar", "apagar",
     "desconfiar", "expirado", "restauracao_recusada",
+    # vereditos de triagem de alertas (alert_store): o veredito so vale com a linha aqui
+    "positivo", "falso_positivo", "reabrir",
 }
 
 
