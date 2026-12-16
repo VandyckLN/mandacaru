@@ -98,7 +98,9 @@ jobs:
           & $iscc "/DMyAppVersion=$env:VERSION" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc falhou ($LASTEXITCODE)" }
           $vi = (Get-Item "dist\installer\Mandacaru-$env:VERSION-setup.exe").VersionInfo
-          if ($vi.ProductName -ne "Mandacaru" -or $vi.ProductVersion -ne $env:VERSION) { throw "metadados do instalador: $($vi.ProductName) $($vi.ProductVersion)" }
+          # o Inno Setup completa os campos com espacos e NUL
+          $nome = $vi.ProductName.Trim([char]0, ' '); $ver = $vi.ProductVersion.Trim([char]0, ' ')
+          if ($nome -ne "Mandacaru" -or $ver -ne $env:VERSION) { throw "metadados do instalador: '$nome' '$ver'" }
       # shortcut: o desinstalador (unins000.exe) sai sem assinatura; se o Controle Inteligente de
       # Aplicativos barrar a desinstalacao, assinar em duas passadas com SignedUninstallerDir do Inno
       - id: setup-sem-assinatura
