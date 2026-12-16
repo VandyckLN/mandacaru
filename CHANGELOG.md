@@ -8,6 +8,7 @@ Mais falsos positivos eliminados, vistos numa varredura completa de uma pasta de
 - **Bancos SQLite**: `.db`, `.sqlite` e `.sqlite3` entram na lista de arquivos de texto da 0.8.4 (histórico de sessões de IA que cita comandos); regras de técnica valem no máximo MEDIUM neles.
 - **JavaScript minificado**: `heur.obfuscated_script` ignora imagens e fontes embutidas (`data:image/…;base64,…`, base64 legítimo de extensões do navegador) e deixa de tratar como execução dinâmica todo `function(` (só `Function(`, com F maiúsculo), o `.exec(` de expressão regular e o `execCommand` do navegador. Payload em `data:text/javascript`, `eval(atob(...))` e `new Function(...)` continuam detectados.
 - Definições de agentes de segurança em Markdown (`name:`/`description:`/`tools:`) já saem no máximo MEDIUM desde a 0.8.4; ganharam teste de regressão. Quem ainda vê CRITICAL neles está numa build sem a 0.8.4.
+- **Assinatura de código (preparação)**: `Mandacaru.exe` e o instalador ganham nome do produto, versão e copyright nos metadados, e a CI do Windows assina os dois pela SignPath Foundation nas tags de versão, assim que o projeto for aprovado e configurado ([política de assinatura](CODE_SIGNING_POLICY.md), [política de privacidade](PRIVACY.md), [passo a passo](docs/assinatura-signpath.md)). Sem assinatura, o Controle Inteligente de Aplicativos do Windows 11 bloqueia o instalador.
 
 ## 0.8.4
 

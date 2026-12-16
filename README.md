@@ -46,7 +46,7 @@ No PyPI o pacote se chama `mandacaru-edr`; o comando é `mandacaru`. Se o `pip` 
 
 Para Windows 10 e 11 (64 bits). Não precisa de administrador: instala só no seu usuário (`%LOCALAPPDATA%\Programs\Mandacaru`), cria atalhos no Menu Iniciar e na Área de Trabalho e não substitui o antivírus do Windows (use como segunda opinião).
 
-**Instalar.** Baixe `Mandacaru-<versão>-setup.exe` na [última versão](https://github.com/VandyckLN/mandacaru/releases/latest) e execute. Se o Windows exibir "O Windows protegeu o computador", clique em **Mais informações** → **Executar assim mesmo** (o instalador ainda não tem assinatura digital paga). Deixe marcada a opção de integração com o menu de contexto do Explorer para usar pelo botão direito.
+**Instalar.** Baixe `Mandacaru-<versão>-setup.exe` na [última versão](https://github.com/VandyckLN/mandacaru/releases/latest) e execute. Se o Windows exibir "O Windows protegeu o computador", clique em **Mais informações** → **Executar assim mesmo** (o instalador ainda não tem assinatura digital; o pedido de assinatura gratuita à SignPath Foundation está em andamento, veja a [política de assinatura](CODE_SIGNING_POLICY.md) e a [política de privacidade](PRIVACY.md)). Deixe marcada a opção de integração com o menu de contexto do Explorer para usar pelo botão direito.
 
 **Funcionalidades e como usar:**
 

@@ -13,6 +13,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      # assinatura gratuita da SignPath Foundation (CODE_SIGNING_POLICY.md): so em tag de versao,
+      # e so depois que as variaveis SIGNPATH_* e o segredo SIGNPATH_API_TOKEN existirem no repositorio
+      ASSINAR: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,6 +40,44 @@ jobs:
       - name: PyInstaller
         working-directory: windows
         run: pyinstaller mandacaru-win.spec --noconfirm
+      - name: Metadados de versao do executavel
+        working-directory: windows
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $vi = (Get-Item dist\Mandacaru\Mandacaru.exe).VersionInfo
+          "$($vi.ProductName) $($vi.ProductVersion)"
+          if ($vi.ProductName -ne "Mandacaru" -or $vi.ProductVersion -ne $env:VERSION) { throw "metadados errados: $($vi.ProductName) $($vi.ProductVersion)" }
+      # o Inno Setup empacota o Mandacaru.exe: ele precisa estar assinado antes do instalador
+      - id: exe-sem-assinatura
+        if: env.ASSINAR == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mandacaru-exe-sem-assinatura
+          path: windows/dist/Mandacaru/Mandacaru.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Assinar Mandacaru.exe (SignPath)
+        if: env.ASSINAR == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: mandacaru-exe
+          github-artifact-id: ${{ steps.exe-sem-assinatura.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.ver.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: windows/dist/assinado-exe
+      - name: Usar o Mandacaru.exe assinado
+        if: env.ASSINAR == 'true'
+        working-directory: windows
+        run: |
+          $s = Get-AuthenticodeSignature dist\assinado-exe\Mandacaru.exe
+          if ($s.Status -ne "Valid") { throw "assinatura do Mandacaru.exe: $($s.Status)" }
+          Copy-Item dist\assinado-exe\Mandacaru.exe dist\Mandacaru\Mandacaru.exe -Force
       - name: Autoteste do executavel congelado
         working-directory: windows
         run: |
@@ -54,6 +97,43 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "ISCC.exe nao encontrado" }
           & $iscc "/DMyAppVersion=$env:VERSION" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc falhou ($LASTEXITCODE)" }
+          $vi = (Get-Item "dist\installer\Mandacaru-$env:VERSION-setup.exe").VersionInfo
+          # o Inno Setup completa os campos com espacos e NUL
+          $nome = $vi.ProductName.Trim([char]0, ' '); $ver = $vi.ProductVersion.Trim([char]0, ' ')
+          if ($nome -ne "Mandacaru" -or $ver -ne $env:VERSION) { throw "metadados do instalador: '$nome' '$ver'" }
+      # shortcut: o desinstalador (unins000.exe) sai sem assinatura; se o Controle Inteligente de
+      # Aplicativos barrar a desinstalacao, assinar em duas passadas com SignedUninstallerDir do Inno
+      - id: setup-sem-assinatura
+        if: env.ASSINAR == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-sem-assinatura
+          path: windows/dist/installer/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Assinar instalador (SignPath)
+        if: env.ASSINAR == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: instalador
+          github-artifact-id: ${{ steps.setup-sem-assinatura.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.ver.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: windows/dist/assinado-setup
+      - name: Usar o instalador assinado
+        if: env.ASSINAR == 'true'
+        working-directory: windows
+        run: |
+          foreach ($f in Get-ChildItem dist\assinado-setup\*.exe) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            if ($s.Status -ne "Valid") { throw "assinatura de $($f.Name): $($s.Status)" }
+            Copy-Item $f.FullName dist\installer\ -Force
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
