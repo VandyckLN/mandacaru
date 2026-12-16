@@ -215,11 +215,14 @@ def build_sinks(cfg: Config) -> tuple[list[AlertSink], list[Callable[[], None]]]
         sinks.append(jsonl_sink(open_alert_log(cfg.json_path)))
     if cfg.db_path:
         try:
-            store = AlertStore(cfg.db_path, log=DecisionLog(DEFAULT_LOG), forbidden_roots=(DEFAULT_DIR,))
+            store = AlertStore(cfg.db_path, log=DecisionLog(DEFAULT_LOG), forbidden_roots=(DEFAULT_DIR,),
+                               checar=False)
         except (OSError, sqlite3.Error) as exc:
             # sem banco o EDR continua protegendo; so a triagem (ID, estado, veredito) fica sem historico
             print(f"[mandacaru] banco de alertas desligado: {exc}", file=sys.stderr)
         else:
+            # o quick_check le o banco inteiro: roda em paralelo para nao atrasar o inicio da deteccao
+            threading.Thread(target=store.checar_integridade, name="mandacaru-alerts-check", daemon=True).start()
             sinks.append(store_sink(store))
             stops.append(store.close)
             print(f"[mandacaru] banco de alertas: {cfg.db_path}", file=sys.stderr)

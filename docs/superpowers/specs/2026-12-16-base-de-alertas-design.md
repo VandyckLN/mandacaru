@@ -32,11 +32,12 @@ Os alertas descrevem malware, então tudo que vem do arquivo analisado é tratad
 | Injeção de SQL por nome de arquivo, resumo ou strings | Só consultas parametrizadas; nomes de coluna vêm de constantes. Teste com `'); DROP TABLE alertas; --` no caminho. |
 | Texto hostil na tela ou no agente | O banco guarda o dado bruto (surrogates viram U+FFFD). Quem mostra escapa com `projeto.achado.exibivel` e, no MCP, marca como não confiável. |
 | Outro usuário lendo ou trocando o banco | Pasta própria `0700 root:root` (criada pelo `ExecStartPre` do serviço), arquivo `0600`. Recusa pasta ou arquivo com permissão de grupo/outros, dono diferente, symlink, hard link e banco dentro da quarentena. |
-| Esquema ou extensão maliciosa | `enable_load_extension(False)`, `trusted_schema=OFF`, `cell_size_check=ON`, `quick_check` ao abrir (corrompido = recusa). |
+| Esquema ou extensão maliciosa | `enable_load_extension(False)`, `trusted_schema=OFF`, `cell_size_check=ON`, `quick_check` (corrompido = recusa; no monitor roda numa thread depois da partida, para não atrasar a detecção, e desliga o banco se achar problema). |
+| Encher o disco com milhares de alertas | O banco para de gravar alertas novos em 256 MiB (`MAX_BANCO`), avisa uma vez e segue aceitando vereditos; os alertas continuam no `alerts.jsonl`, que gira. |
 | Dado apagado que fica no disco | `secure_delete=ON`. |
 | Rede | SQLite não abre rede e o módulo não importa nada de rede. O acesso de fora será só pela API em socket Unix com `SO_PEERCRED`. |
 | Agente comprometido marcando falso positivo (evasão) | Falso positivo em HIGH/CRITICAL e todo escopo `regra_hash` exigem humano. Falso positivo exige motivo. Veredito nunca solta quarentena nem entra na lista de confiança. |
-| Adulterar a auditoria | Alertas e vereditos são append-only (gatilhos recusam UPDATE e DELETE). Cada veredito guarda o hash do anterior e o hash do alerta que julgou. `AlertStore.verificar(log)` acusa veredito alterado, veredito do meio apagado, alerta alterado depois do veredito e, cruzando com o `decisions.jsonl`, vereditos cortados do fim. |
+| Adulterar a auditoria | Alertas e vereditos são append-only (gatilhos recusam UPDATE e DELETE). Cada veredito guarda o hash do anterior e o hash do alerta que julgou. `AlertStore.verificar(log)` acusa veredito alterado, veredito do meio apagado, alerta alterado depois do veredito e, cruzando com o `decisions.jsonl`, vereditos cortados do fim. Se o banco falhar depois de a linha ir para o log, uma linha `veredito_cancelado` anula a anterior, e a falha não vira falso alarme (queda do processo entre os dois ainda vira). |
 
 ## Avaliado e deixado de fora
 
@@ -46,8 +47,8 @@ Os alertas descrevem malware, então tudo que vem do arquivo analisado é tratad
   avaliar de novo se o banco passar a sair da máquina (backup, export).
 - **Integridade contra root.** Root pode reescrever o banco inteiro e o log juntos. A cadeia acusa alteração
   parcial; ancorar o hash da cabeça fora da máquina (SIEM, assinatura periódica) fica para a etapa do export.
-- **Retenção.** O banco não apaga alertas (o JSONL gira toda semana). Limpeza de alertas antigos sem veredito
-  entra com a API.
+- **Retenção.** O banco não apaga alertas (o JSONL gira toda semana); ao chegar em 256 MiB, só para de gravar
+  alertas novos. Limpeza de alertas antigos sem veredito entra com a API.
 - **Socket v2, API, MCP, comando de CLI para marcar e verificar, e exportadores concretos (syslog, ECS,
   webhook)**: próximas etapas.
 - **Windows.** O app ainda guarda achados só na memória; o mesmo banco serve lá quando o formato único das duas

@@ -21,6 +21,7 @@ ACTIONS = {
     "desconfiar", "expirado", "restauracao_recusada",
     # vereditos de triagem de alertas (alert_store): o veredito so vale com a linha aqui
     "positivo", "falso_positivo", "reabrir",
+    "veredito_cancelado",  # a linha do veredito entrou aqui, mas o banco falhou ao gravar: nao vale
 }
 
 

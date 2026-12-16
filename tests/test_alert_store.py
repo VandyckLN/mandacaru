@@ -419,3 +419,74 @@ def test_config_alerts_db(tmp_path):
     assert load_config(p).db_path == "/var/lib/mandacaru/alerts/alerts.db"
     p.write_text('[alerts]\ndb = ""\n')
     assert load_config(p).db_path == ""
+
+
+# ------------------------------------------------------------------ falhas do banco
+class _InsertDeVereditoFalha:
+    """Conexao que falha no INSERT do veredito (como disco cheio), depois de a linha ja estar no log."""
+    def __init__(self, real):
+        self._real = real
+
+    def execute(self, sql, *args):
+        if sql.startswith("INSERT INTO vereditos"):
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._real.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def test_veredito_que_o_banco_nao_gravou_e_cancelado_no_log(store, tmp_path):
+    a = alerta()
+    store.add(a)
+    store.marcar(a.id, "positivo", por="ana", canal="cli", humano=True)
+    real = store._db
+    store._db = _InsertDeVereditoFalha(real)
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        store.marcar(a.id, "falso_positivo", motivo="m", por="ana", canal="cli", humano=True)
+    store._db = real
+    assert store.estado(a.id) == "positivo"
+    linhas = [json.loads(x) for x in (tmp_path / "decisions.jsonl").read_text().splitlines()]
+    assert [x["action"] for x in linhas] == ["positivo", "falso_positivo", "veredito_cancelado"]
+    assert linhas[2]["detail"]["hash"] == linhas[1]["detail"]["hash"]
+    assert store.verificar(tmp_path / "decisions.jsonl").ok  # falha do banco nao vira falso alarme
+
+
+def test_banco_cheio_para_de_gravar_alertas_mas_aceita_vereditos(store, capsys):
+    a = alerta()
+    assert store.add(a)
+    store.max_bytes = 1
+    b, c = alerta(), alerta()
+    assert store.add(b) is False and store.add(c) is False
+    assert store.get(b.id) is None
+    assert capsys.readouterr().err.count("banco de alertas cheio") == 1  # avisa uma vez, nao a cada alerta
+    store.marcar(a.id, "positivo", por="ana", canal="cli", humano=True)
+    assert store.estado(a.id) == "positivo"
+
+
+def test_integridade_checada_depois_da_abertura(pasta):
+    s = AlertStore(pasta / "alerts.db", checar=False)
+    assert s.checar_integridade() is True
+    s.close()
+
+
+def test_banco_corrompido_achado_depois_da_abertura_fica_desligado(pasta, monkeypatch, capsys):
+    s = AlertStore(pasta / "alerts.db", checar=False)
+    a = alerta()
+    s.add(a)
+
+    class Ruim:
+        def execute(self, sql, *args):
+            return type("R", (), {"fetchone": lambda self: ("*** in database main *** Page 3: corrompida",)})()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("mandacaru.alert_store.sqlite3.connect", lambda *a, **k: Ruim())
+    assert s.checar_integridade() is False
+    monkeypatch.undo()
+    assert "banco corrompido" in capsys.readouterr().err
+    assert s.add(alerta()) is False
+    with pytest.raises(BancoInseguro, match="corrompido"):
+        s.marcar(a.id, "positivo", por="ana", canal="cli", humano=True)
+    s.close()

@@ -42,7 +42,8 @@ CANAIS = ("cli", "api", "mcp", "sistema")
 _ACAO_NO_LOG = {"positivo": "positivo", "falso_positivo": "falso_positivo", "reaberto": "reabrir"}
 GENESIS = "0" * 64
 
-# limites da evidencia: um arquivo hostil nao pode encher o disco nem o banco pela evidencia
+# limites: um arquivo hostil nao pode encher o disco pela evidencia nem por milhares de alertas
+MAX_BANCO = 256 * 1024 * 1024  # passou disso, alertas novos ficam so no alerts.jsonl (que gira)
 MAX_TEXTO = 4096
 MAX_ITENS = 100
 MAX_PROFUNDIDADE = 4
@@ -204,17 +205,24 @@ class AlertStore:
 
     def __init__(self, path: str | os.PathLike = DEFAULT_DB, *, log: DecisionLog | None = None,
                  forbidden_roots: Iterable[str | os.PathLike] = (),
-                 on_veredito: Callable[[dict], None] | None = None):
+                 on_veredito: Callable[[dict], None] | None = None, max_bytes: int = MAX_BANCO,
+                 checar: bool = True):
+        """`checar=False` pula o quick_check (que le o banco inteiro): quem abre na partida do monitor roda
+        `checar_integridade()` numa thread depois, para nao atrasar a deteccao."""
         self.path = Path(path)
         self.log = log
         self.on_veredito = on_veredito
+        self.max_bytes = max_bytes
+        self._cheio = False
+        self._corrompido: str | None = None
         self._lock = threading.Lock()
         self._prepare(list(forbidden_roots))
         self._db = sqlite3.connect(self.path, timeout=2.0, isolation_level=None, check_same_thread=False)
         try:
-            self._harden()
+            self._harden(checar)
             self._db.executescript(_SCHEMA)
             self._db.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+            self._page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
         except BaseException:
             self._db.close()
             raise
@@ -247,16 +255,37 @@ class AlertStore:
             raise BancoInseguro(f"{self.path}: tem hard link; recusado")
         _check_owner_and_mode(st, str(self.path))
 
-    def _harden(self) -> None:
+    def _harden(self, checar: bool) -> None:
         db = self._db
         if hasattr(db, "enable_load_extension"):
             db.enable_load_extension(False)
         for pragma in ("trusted_schema=OFF", "secure_delete=ON", "foreign_keys=ON", "cell_size_check=ON",
                        "journal_mode=WAL", "synchronous=NORMAL"):
             db.execute(f"PRAGMA {pragma}")
-        result = db.execute("PRAGMA quick_check").fetchone()
-        if not result or result[0] != "ok":
-            raise BancoInseguro(f"{self.path}: banco corrompido ({result[0] if result else '?'})")
+        if checar:
+            problema = _quick_check(db)
+            if problema:
+                raise BancoInseguro(f"{self.path}: banco corrompido ({problema})")
+
+    def checar_integridade(self) -> bool:
+        """quick_check numa conexao so de leitura, sem segurar o lock dos alertas. Banco corrompido fica
+        desligado: alertas novos so no alerts.jsonl e nenhum veredito entra."""
+        try:
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)
+            try:
+                if hasattr(db, "enable_load_extension"):
+                    db.enable_load_extension(False)
+                db.execute("PRAGMA trusted_schema=OFF")
+                problema = _quick_check(db)
+            finally:
+                db.close()
+        except sqlite3.Error as exc:
+            problema = str(exc)
+        if problema:
+            self._corrompido = problema
+            print(f"[mandacaru] banco corrompido, desligado: {self.path} ({problema})", file=sys.stderr)
+            return False
+        return True
 
     def close(self) -> None:
         with self._lock:
@@ -264,9 +293,12 @@ class AlertStore:
 
     # ---------------------------------------------------------------- alertas
     def add(self, alert: Alert) -> bool:
-        """Grava o alerta (precisa de ID). Devolve False se o ID ja estava gravado."""
+        """Grava o alerta (precisa de ID). Devolve False se o ID ja estava gravado, ou se o banco esta cheio
+        ou corrompido (o alerta continua no alerts.jsonl)."""
         if not alert.id:
             raise ValueError("alerta sem id: passe por alert_ids.ensure_identity antes")
+        if self._corrompido:
+            return False
         ev = alert.evidence if isinstance(alert.evidence, dict) else {}
         pid = ev.get("pid")
         row = (alert.id, alert.fingerprint, float(alert.ts), _texto(alert.rule, 256), int(alert.severity),
@@ -276,6 +308,12 @@ class AlertStore:
                pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
                _str_ou_none(alert.quarantine_id, 128), _evidencia_json(ev), time.time())
         with self._lock:
+            if self._db.execute("PRAGMA page_count").fetchone()[0] * self._page_size >= self.max_bytes:
+                if not self._cheio:
+                    self._cheio = True
+                    print(f"[mandacaru] banco de alertas cheio ({self.max_bytes // 2**20} MiB): alertas novos so "
+                          f"no alerts.jsonl; vereditos continuam", file=sys.stderr)
+                return False
             cur = self._db.execute(f"INSERT OR IGNORE INTO alertas ({', '.join(_ALERT_COLS)}, gravado_em) "
                                    f"VALUES ({', '.join('?' * (len(_ALERT_COLS) + 1))})", row)
         return cur.rowcount == 1
@@ -384,6 +422,8 @@ class AlertStore:
             raise ValueError("falso positivo precisa de motivo")
         por = _texto(por, 128)
         humano = bool(humano)
+        if self._corrompido:
+            raise BancoInseguro(f"{self.path}: banco corrompido ({self._corrompido}); veredito nao gravado")
         with self._lock:
             row = self._alert_row(alert_id)
             if row is None:
@@ -394,8 +434,9 @@ class AlertStore:
             if escopo == "regra_hash" and not row["fingerprint"]:
                 raise ValueError("alerta sem impressao digital: use escopo este_alerta")
             self._db.execute("BEGIN IMMEDIATE")
+            no_log = False
             try:
-                last = self._db.execute("SELECT hash FROM vereditos ORDER BY seq DESC LIMIT 1").fetchone()
+                last =self._db.execute("SELECT hash FROM vereditos ORDER BY seq DESC LIMIT 1").fetchone()
                 v = {"alert_id": alert_id, "veredito": veredito, "escopo": escopo, "motivo": motivo, "por": por,
                      "uid": uid, "canal": canal, "humano": int(humano), "ts": time.time(),
                      "alerta_hash": _hash_alerta(row), "hash_anterior": last[0] if last else GENESIS}
@@ -406,12 +447,16 @@ class AlertStore:
                                     detail={"alert_id": alert_id, "rule": row["rule"], "escopo": escopo,
                                             "canal": canal, "humano": humano, "motivo": motivo,
                                             "hash": v["hash"]})
+                    no_log = True
                 cur = self._db.execute(f"INSERT INTO vereditos ({', '.join(_VEREDITO_COLS[1:])}) "
                                        f"VALUES ({', '.join('?' * (len(_VEREDITO_COLS) - 1))})",
                                        tuple(v[k] for k in _VEREDITO_COLS[1:]))
                 self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
+            except BaseException as exc:
+                if self._db.in_transaction:  # disco cheio no COMMIT: o SQLite pode ja ter desfeito sozinho
+                    self._db.execute("ROLLBACK")
+                if no_log:
+                    self._cancelar_no_log(row, v, exc)
                 raise
             v["seq"] = cur.lastrowid
         if self.on_veredito is not None:
@@ -420,6 +465,18 @@ class AlertStore:
             except Exception as exc:  # noqa: BLE001 - export (SIEM) nunca desfaz nem trava o veredito
                 print(f"[mandacaru] aviso: exportar veredito falhou: {exc}", file=sys.stderr)
         return v
+
+    def _cancelar_no_log(self, row: dict, v: dict, exc: BaseException) -> None:
+        """O veredito ja foi para o log, mas o banco nao gravou: avisa no log que ele nao vale, para o
+        `verificar` nao confundir com veredito apagado."""
+        # shortcut: se o processo morrer entre o log e o COMMIT, a linha fica sem cancelamento e o verificar
+        # acusa; reconciliar na abertura quando a API ou a CLI de verificacao existirem
+        try:
+            self.log.record("veredito_cancelado", case_id=row["quarantine_id"], sha256=row["sha256"],
+                            path=row["path"], by="sistema",
+                            detail={"alert_id": v["alert_id"], "hash": v["hash"], "erro": type(exc).__name__})
+        except (OSError, ValueError) as e:
+            print(f"[mandacaru] aviso: nao deu para cancelar no log o veredito {v['hash']}: {e}", file=sys.stderr)
 
     def verificar(self, log_path: str | os.PathLike | None = None) -> Verificacao:
         """Refaz a cadeia de vereditos. Com `log_path` (decisions.jsonl), confere que todo veredito do log
@@ -450,8 +507,15 @@ class AlertStore:
         return Verificacao(True, len(rows))
 
 
+def _quick_check(db: sqlite3.Connection) -> str | None:
+    """None se o banco esta inteiro, senao o primeiro problema que o SQLite achou."""
+    result = db.execute("PRAGMA quick_check").fetchone()
+    return None if result and result[0] == "ok" else (result[0] if result else "?")
+
+
 def _log_hashes(log_path: str | os.PathLike) -> list[str]:
-    out = []
+    """Hashes dos vereditos do log, menos os que o proprio banco cancelou (falha ao gravar)."""
+    out, cancelados = [], set()
     try:
         fh = open(log_path, encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -463,9 +527,13 @@ def _log_hashes(log_path: str | os.PathLike) -> list[str]:
             except json.JSONDecodeError:
                 continue
             detail = e.get("detail") if isinstance(e, dict) else None
-            if e.get("action") in _ACAO_NO_LOG.values() and isinstance(detail, dict) and detail.get("hash"):
+            if not (isinstance(detail, dict) and detail.get("hash")):
+                continue
+            if e.get("action") in _ACAO_NO_LOG.values():
                 out.append(detail["hash"])
-    return out
+            elif e.get("action") == "veredito_cancelado":
+                cancelados.add(detail["hash"])
+    return [h for h in out if h not in cancelados]
 
 
 def store_sink(store: AlertStore):
