@@ -147,6 +147,12 @@ QTreeWidget::item, QTableWidget::item {{
     font-weight: 600;
 }}
 
+QFrame#undoBar {{
+    background: {card_bg};
+    border: 1px solid {border};
+    border-radius: 6px;
+}}
+
 QFrame#settingsCard {{
     background: {card_bg};
     border: 1px solid {border};
