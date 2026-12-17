@@ -1,0 +1,14 @@
+{
+    "mcpServers": {
+        "mandacaru": {
+            "command": "mandacaru",
+            "args": [
+                "ia",
+                "mcp"
+            ],
+            "env": {
+                "MANDACARU_MCP": "1"
+            }
+        }
+    }
+}
