@@ -293,7 +293,7 @@ O modelo **nunca libera nada**: ele só acrescenta suspeita. Não anula regras, 
 
 ## IA: consultar e perguntar (desligado por padrão)
 
-**Um modelo consulta o Mandacaru.** `mandacaru ia mcp` é um servidor [MCP](https://modelcontextprotocol.io) que o cliente de IA (Claude Code, Claude Desktop, Gemini CLI, Codex e outros) roda como processo filho. Ele não abre porta: só quem o iniciou fala com ele. As ferramentas só leem: `alertas` (últimos alertas do arquivo `[alerts] json`), `quarentena` (casos isolados, sem o caminho original) e `varrer` (varre um arquivo ou pasta sem isolar nada). A evidência dos alertas (linhas de comando, PIDs) nunca sai. O `varrer` para em 60 s. Só liga com `MANDACARU_MCP=1`.
+**Um modelo consulta o Mandacaru.** `mandacaru ia mcp` é um servidor [MCP](https://modelcontextprotocol.io) que o cliente de IA (Claude Code, Claude Desktop, Gemini CLI, Codex e outros) roda como processo filho. Ele não abre porta: só quem o iniciou fala com ele. As ferramentas só leem: `alertas` (últimos alertas do arquivo `[alerts] json`), `quarentena` (casos isolados, sem o caminho original; no Windows, a quarentena do app) e `varrer` (varre um arquivo ou pasta sem isolar nada). A evidência dos alertas (linhas de comando, PIDs) nunca sai. O `varrer` para em 60 s. Só liga com `MANDACARU_MCP=1`.
 
 No Linux, o config e a quarentena só são legíveis pelo grupo `mandacaru`: entre no grupo (`sudo usermod -aG mandacaru $USER`) ou passe um `--config` seu. Sem acesso, as ferramentas avisam em vez de responder "nada". Não rode o servidor como root: o `varrer` passaria a ler qualquer arquivo da máquina.
 

@@ -5,13 +5,15 @@ import argparse
 import io
 import os
 import sys
+from collections.abc import Mapping
+from pathlib import Path
 
 from ..config import load_config
 from ..events import Severity
 from ..quarantine import DEFAULT_DIR, Quarantine
 from .alertas import ultimos
 from .cliente import IaError, perguntar
-from .mcp import MAX_ALERTAS, SEM_ARQUIVO_DE_ALERTAS, serve
+from .mcp import MAX_ALERTAS, SEM_ARQUIVO_DE_ALERTAS, QuarentenaWindows, serve
 
 
 def _n_alertas(texto: str) -> int:
@@ -22,6 +24,14 @@ def _n_alertas(texto: str) -> int:
     if not 0 <= n <= MAX_ALERTAS:
         raise argparse.ArgumentTypeError(f"use um numero de 0 a {MAX_ALERTAS}")
     return n
+
+
+def quarentena_padrao(nome_so: str = os.name, env: Mapping[str, str] = os.environ) -> Quarantine | QuarentenaWindows:
+    """No Windows, a do app (mesma pasta que mandacaru_win.store.data_dir); no Linux, a do servico."""
+    if nome_so == "nt":
+        base = env.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+        return QuarentenaWindows(os.path.join(base, "Mandacaru", "quarantine"))
+    return Quarantine(DEFAULT_DIR)
 
 
 def add_parser(sub) -> None:
@@ -50,7 +60,7 @@ def cmd_ia(args, env=os.environ, stdin=None, stdout=None) -> int:
         # o cliente manda UTF-8; no Windows o stdin padrao viria em cp1252
         entrada = stdin or io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
         serve(entrada, stdout or sys.stdout, alertas_path=cfg.json_path,
-              quarentena=Quarantine(DEFAULT_DIR), scanner_factory=scanner)
+              quarentena=quarentena_padrao(env=env), scanner_factory=scanner)
         return 0
     alertas: list[dict] = []
     if args.alertas:
