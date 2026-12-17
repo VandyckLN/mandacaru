@@ -41,12 +41,17 @@ def _group_gid(name: str) -> int | None:
         return None
 
 
-def alert_line(alert: Alert) -> bytes:
+def alert_fields(alert: Alert) -> dict:
+    """Campos publicos do alerta (contrato v1), sem a `evidence`."""
     d = {"v": CONTRACT_VERSION, "ts": alert.ts, "severity": alert.severity.name,
          "rule": alert.rule, "summary": alert.summary, "mitre": list(alert.mitre)}
     if alert.quarantine_id:
         d["quarantine_id"] = alert.quarantine_id
-    return safe_text(json.dumps(d, ensure_ascii=False, separators=(",", ":"))).encode() + b"\n"
+    return d
+
+
+def alert_line(alert: Alert) -> bytes:
+    return safe_text(json.dumps(alert_fields(alert), ensure_ascii=False, separators=(",", ":"))).encode() + b"\n"
 
 
 def _prepare_path(path: str) -> None:

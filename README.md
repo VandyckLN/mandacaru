@@ -291,6 +291,40 @@ sudo mandacaru ml sombra         # o que o modelo teria isolado no modo sombra
 
 O modelo **nunca libera nada**: ele só acrescenta suspeita. Não anula regras, não mexe na lista de confiança e não tira arquivo da quarentena; liberar continua exigindo "Confio" com senha de administrador.
 
+## IA: consultar e perguntar (desligado por padrão)
+
+**Um modelo consulta o Mandacaru.** `mandacaru ia mcp` é um servidor [MCP](https://modelcontextprotocol.io) que o cliente de IA (Claude Code, Claude Desktop, Gemini CLI, Codex e outros) roda como processo filho. Ele não abre porta: só quem o iniciou fala com ele. As ferramentas só leem: `alertas` (últimos alertas do arquivo `[alerts] json`), `quarentena` (casos isolados, sem o caminho original) e `varrer` (varre um arquivo ou pasta sem isolar nada). A evidência dos alertas (linhas de comando, PIDs) nunca sai. O `varrer` para em 60 s. Só liga com `MANDACARU_MCP=1`.
+
+No Linux, o config e a quarentena só são legíveis pelo grupo `mandacaru`: entre no grupo (`sudo usermod -aG mandacaru $USER`) ou passe um `--config` seu. Sem acesso, as ferramentas avisam em vez de responder "nada". Não rode o servidor como root: o `varrer` passaria a ler qualquer arquivo da máquina.
+
+```bash
+# Claude Code
+claude mcp add mandacaru -e MANDACARU_MCP=1 -- mandacaru ia mcp
+```
+
+Em outros clientes, o `.mcp.json` (ou equivalente) fica assim:
+
+```json
+{"mcpServers": {"mandacaru": {"command": "mandacaru", "args": ["ia", "mcp"], "env": {"MANDACARU_MCP": "1"}}}}
+```
+
+**O Mandacaru pergunta a um modelo.** `mandacaru ia perguntar` fala com qualquer provedor que aceite o formato de chat da OpenAI. Sem `MANDACARU_IA_URL`, fica desligado. A URL precisa usar `https` (só `localhost` aceita `http`), e a chave vai só no cabeçalho, nunca em mensagens.
+
+| Provedor | `MANDACARU_IA_URL` |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` |
+| Ollama (local, sem chave) | `http://localhost:11434/v1` |
+
+```bash
+export MANDACARU_IA_URL=http://localhost:11434/v1 MANDACARU_IA_MODELO=llama3.2
+# MANDACARU_IA_CHAVE=... só para provedores na nuvem
+mandacaru ia perguntar "Esses alertas indicam um ataque?" --alertas 20
+```
+
+Sem `--alertas`, só a pergunta sai da máquina. Com `--alertas N`, também vão regra, severidade e resumo dos N últimos alertas; o resumo pode ter caminho de arquivo. Veja a [política de privacidade](PRIVACY.md).
+
 ## Arquitetura
 
 ```

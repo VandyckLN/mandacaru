@@ -207,13 +207,17 @@ class StaticScanner:
             return []
         return self.scan_bytes(p, data)
 
-    def scan_tree(self, root: str | os.PathLike) -> Iterator[Alert]:
+    def scan_tree(self, root: str | os.PathLike, parar: Callable[[], bool] | None = None) -> Iterator[Alert]:
+        """`parar`, se dado, e consultado antes de cada arquivo: devolvendo True, a varredura termina ali."""
         root = Path(root)
         if root.is_file():
-            yield from self.scan_file(root)
+            if not (parar and parar()):
+                yield from self.scan_file(root)
             return
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules", "__pycache__", ".venv"}
                            and not self.is_excluded(Path(dirpath) / d)]
             for fn in filenames:
+                if parar and parar():
+                    return
                 yield from self.scan_file(Path(dirpath) / fn)

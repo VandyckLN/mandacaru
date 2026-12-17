@@ -10,6 +10,10 @@ Mais falsos positivos eliminados, vistos numa varredura completa de uma pasta de
 - Definições de agentes de segurança em Markdown (`name:`/`description:`/`tools:`) já saem no máximo MEDIUM desde a 0.8.4; ganharam teste de regressão. Quem ainda vê CRITICAL neles está numa build sem a 0.8.4.
 - **Assinatura de código (preparação)**: `Mandacaru.exe` e o instalador ganham nome do produto, versão e copyright nos metadados, e a CI do Windows assina os dois pela SignPath Foundation nas tags de versão, assim que o projeto for aprovado e configurado ([política de assinatura](CODE_SIGNING_POLICY.md), [política de privacidade](PRIVACY.md), [passo a passo](docs/assinatura-signpath.md)). Sem assinatura, o Controle Inteligente de Aplicativos do Windows 11 bloqueia o instalador.
 
+Nova API interna para modelos de IA, desligada por padrão:
+
+- **IA: consultar e perguntar (desligado por padrão)**: `mandacaru ia mcp` é um servidor MCP por stdio, sem porta aberta e só de leitura, para Claude, Gemini CLI, Codex e outros clientes consultarem alertas e quarentena e pedirem uma varredura. Liga com `MANDACARU_MCP=1`. `mandacaru ia perguntar` manda uma pergunta, e com `--alertas N` os últimos alertas sem evidência, a qualquer provedor no formato de chat da OpenAI (OpenAI, Gemini, Anthropic, Ollama). Liga com `MANDACARU_IA_URL`, `MANDACARU_IA_MODELO` e, se precisar, `MANDACARU_IA_CHAVE`. Exige `https` fora de localhost e não segue redirecionamento. Veja o [README](README.md#ia-consultar-e-perguntar-desligado-por-padrão) e a [política de privacidade](PRIVACY.md). O `varrer` para em 60 s, e as respostas avisam quando falta permissão para ler o config ou a quarentena, em vez de parecer que não há nada.
+
 ## 0.8.4
 
 Menos falsos positivos em texto que só descreve ataques (agentes de pentest em Markdown, transcrições de sessões de IA, changelogs e documentação). Numa varredura completa de uma pasta de usuário no Windows, esses arquivos geravam centenas de achados CRITICAL e HIGH.
