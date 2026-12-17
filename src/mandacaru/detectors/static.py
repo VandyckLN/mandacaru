@@ -44,16 +44,14 @@ def _binario_de_dados(path: Path, data: bytes) -> bool:
     return not path.suffix and b"\0" in data[:4096] and not data.startswith((b"MZ", b"\x7fELF"))
 
 
-def _texto_sem_extensao(path: Path, data: bytes) -> bool:
+def _texto_sem_extensao(path: Path, data: bytes, executavel: bool | None) -> bool:
     """Sem extensao, sem NUL, sem shebang e sem cabecalho PE/ELF: backup do file-history, `nodeids` do pytest.
 
-    Em POSIX um arquivo assim com bit de execucao roda como script, entao nao conta. Sem o arquivo
-    no disco (bytes em memoria, reanalise da quarentena) nao da para saber: tambem nao conta.
+    `executavel` vem do fstat do arquivo lido (scan_file): com bit de execucao ele roda como script.
+    None (bytes soltos, reanalise da quarentena) nao diz nada dos bytes: tambem nao conta.
     """
-    if (path.suffix or b"\0" in data[:4096] or data.startswith((b"MZ", b"\x7fELF"))
-            or data.lstrip(b"\xef\xbb\xbf").startswith(b"#!") or not os.path.isfile(path)):
-        return False
-    return sys.platform == "win32" or not os.access(path, os.X_OK)
+    return (executavel is False and not path.suffix and b"\0" not in data[:4096]
+            and not data.startswith((b"MZ", b"\x7fELF")) and not data.lstrip(b"\xef\xbb\xbf").startswith(b"#!"))
 
 
 def shannon_entropy(data: bytes) -> float:
@@ -160,9 +158,9 @@ class StaticScanner:
         candidates = [str(full), *(str(p) for p in full.parents)]
         return any(fnmatch.fnmatchcase(c, pat.rstrip("/") or "/") for c in candidates for pat in self.exclude)
 
-    def scan_bytes(self, path: Path, data: bytes) -> list[Alert]:
+    def scan_bytes(self, path: Path, data: bytes, executavel: bool | None = None) -> list[Alert]:
         alerts: list[Alert] = []
-        ext = ".md" if _texto_sem_extensao(path, data) else path.suffix.lower()
+        ext = ".md" if _texto_sem_extensao(path, data, executavel) else path.suffix.lower()
         binario = _binario_de_dados(path, data)
         for m in self.rules.match(data=data):
             meta = m.meta or {}
@@ -215,9 +213,11 @@ class StaticScanner:
                 return []
             with p.open("rb") as fh:
                 data = fh.read(MAX_BYTES)
+                # no Windows o stat so marca execucao por extensao (.exe/.bat): sem extensao da False
+                executavel = bool(os.fstat(fh.fileno()).st_mode & 0o111)
         except (PermissionError, OSError):
             return []
-        return self.scan_bytes(p, data)
+        return self.scan_bytes(p, data, executavel)
 
     def scan_tree(self, root: str | os.PathLike, parar: Callable[[], bool] | None = None) -> Iterator[Alert]:
         """`parar`, se dado, e consultado antes de cada arquivo: devolvendo True, a varredura termina ali."""

@@ -104,9 +104,13 @@ def test_cabecalho_de_executavel_sem_nul_mantem_high(tmp_path, scanner):
     assert got and got[0].severity == Severity.HIGH
 
 
-def test_bytes_sem_arquivo_no_disco_mantem_high(tmp_path, scanner):
-    # reanalise da quarentena: o original ja foi movido, nao ha como ver o bit de execucao
-    got = _por_regra(scanner.scan_bytes(tmp_path / "sumiu", f"{CRADLE}\n".encode()), "PS_Encoded_Or_Download_Exec")
+@pytest.mark.parametrize("recriado", [False, True])
+def test_bytes_soltos_mantem_high(tmp_path, scanner, recriado):
+    # reanalise da quarentena: o caminho e so rotulo; mesmo recriado como texto comum, nao diz nada dos bytes
+    alvo = tmp_path / "sumiu"
+    if recriado:
+        alvo.write_text("nada\n")
+    got = _por_regra(scanner.scan_bytes(alvo, f"{CRADLE}\n".encode()), "PS_Encoded_Or_Download_Exec")
     assert got and got[0].severity == Severity.HIGH
 
 
