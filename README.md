@@ -297,7 +297,7 @@ O modelo **nunca libera nada**: ele só acrescenta suspeita. Não anula regras, 
 
 No Linux, o config e a quarentena só são legíveis pelo grupo `mandacaru`: entre no grupo (`sudo usermod -aG mandacaru $USER`) ou passe um `--config` seu. Sem acesso, as ferramentas avisam em vez de responder "nada". Não rode o servidor como root: o `varrer` passaria a ler qualquer arquivo da máquina.
 
-No Windows, o app instalado não traz o comando `mandacaru`. Instale o pacote com `uv tool install --python 3.12 "git+https://github.com/VandyckLN/mandacaru@main"` (atualize com `uv tool upgrade mandacaru-edr`). O Python 3.12 evita compilar o `yara-python`, que não tem pacote pronto para versões mais novas. O `.mcp.json` na raiz do repositório já liga o servidor para quem abre o projeto no Claude Code. A ferramenta `alertas` ainda não tem o que ler no Windows: o app não grava alertas no formato `[alerts] json`.
+No Windows, o app instalado não traz o comando `mandacaru`. Instale o pacote com `uv tool install --python 3.12 "git+https://github.com/VandyckLN/mandacaru@main"` (atualize com `uv tool upgrade mandacaru-edr`). Use Python 3.13 ou anterior: o `yara-python` não tem pacote pronto a partir do Python 3.14 e tentaria compilar. O `.mcp.json` na raiz do repositório já liga o servidor para quem abre o projeto no Claude Code. A ferramenta `alertas` ainda não tem o que ler no Windows: o app não grava alertas no formato `[alerts] json`.
 
 ```bash
 # Claude Code
