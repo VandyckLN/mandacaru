@@ -44,6 +44,16 @@ def _binario_de_dados(path: Path, data: bytes) -> bool:
     return not path.suffix and b"\0" in data[:4096] and not data.startswith((b"MZ", b"\x7fELF"))
 
 
+def _texto_sem_extensao(path: Path, data: bytes) -> bool:
+    """Sem extensao, sem NUL e sem shebang: backup do file-history, `nodeids` do pytest.
+
+    Em POSIX um arquivo assim com bit de execucao roda como script, entao nao conta.
+    """
+    if path.suffix or b"\0" in data[:4096] or data.lstrip(b"\xef\xbb\xbf").startswith(b"#!"):
+        return False
+    return sys.platform == "win32" or not os.access(path, os.X_OK)
+
+
 def shannon_entropy(data: bytes) -> float:
     if not data:
         return 0.0
@@ -150,7 +160,7 @@ class StaticScanner:
 
     def scan_bytes(self, path: Path, data: bytes) -> list[Alert]:
         alerts: list[Alert] = []
-        ext = path.suffix.lower()
+        ext = ".md" if _texto_sem_extensao(path, data) else path.suffix.lower()
         binario = _binario_de_dados(path, data)
         for m in self.rules.match(data=data):
             meta = m.meta or {}
