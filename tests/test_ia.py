@@ -385,3 +385,37 @@ def test_resposta_com_caractere_fora_do_cp1252(monkeypatch, cfg_vazio):
     assert main(["--config", cfg_vazio, "ia", "perguntar", "oi"]) == 0
     sys.stdout.flush()
     assert b"seta \\u2192" in buf.getvalue()
+
+
+# --- quarentena do app Windows ---
+
+def test_quarentena_do_app_windows(tmp_path):
+    from mandacaru.ia.mcp import QuarentenaWindows
+    qid = "e0" * 16
+    (tmp_path / f"{qid}.json").write_text(json.dumps({
+        "id": qid, "caminho_original": "C:\\Users\\fulano\\x.elf", "sha256": "e" * 64, "data": "2026-12-15T19:09:39",
+        "regras": ["yara.Gafgyt_Comandos_CnC", "ml.x"], "severidade": "CRITICAL"}), encoding="utf-8")
+    (tmp_path / f"{qid}.bin").write_bytes(b"x")
+    (tmp_path / f"{'f1' * 16}.json").write_text("nao json", encoding="utf-8")
+    (tmp_path / f"{'f2' * 16}.json").write_text('{"sha256": "a"}', encoding="utf-8")  # sem campos obrigatorios
+    (tmp_path / "outro.json").write_text("{}", encoding="utf-8")
+    err, dados = _resultado(conversa([_call(1, "quarentena")], quarentena=QuarentenaWindows(tmp_path))[0])
+    assert not err
+    assert dados["casos"] == [{"id": qid, "sha256": "e" * 64, "rule": "yara.Gafgyt_Comandos_CnC, ml.x",
+                               "severity": "CRITICAL", "state": "isolado", "quarantined_at": "2026-12-15T19:09:39"}]
+    assert "fulano" not in json.dumps(dados)
+
+
+def test_quarentena_windows_pasta_inexistente_avisa(tmp_path):
+    from mandacaru.ia.mcp import QuarentenaWindows
+    err, dados = _resultado(conversa([_call(1, "quarentena")], quarentena=QuarentenaWindows(tmp_path / "nao"))[0])
+    assert not err and dados["casos"] == [] and "nao existe" in dados["aviso"]
+
+
+def test_quarentena_padrao_por_sistema():
+    from mandacaru.ia.cli import quarentena_padrao
+    from mandacaru.ia.mcp import QuarentenaWindows
+    q = quarentena_padrao("nt", {"LOCALAPPDATA": "C:\\Dados"})
+    assert isinstance(q, QuarentenaWindows) and q.root.replace("/", "\\") == "C:\\Dados\\Mandacaru\\quarantine"
+    q = quarentena_padrao("posix", {})
+    assert isinstance(q, Quarantine) and q.root == "/var/lib/mandacaru/quarantine"
