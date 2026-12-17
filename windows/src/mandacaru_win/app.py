@@ -43,6 +43,18 @@ from mandacaru.events import Severity
 from mandacaru.projeto import Achado, RelatorioProjeto, parece_projeto
 from mandacaru.projeto.achado import exibivel
 from mandacaru_win import scan
+from mandacaru_win.guard_client import GuardClient
+from mandacaru_win.incident import Incidente, IncidentError, IncidentStore
+from mandacaru_win.incident_auto import (
+    conter_arquivo,
+    conter_projeto,
+    gatilho_hash,
+    gatilho_pacote,
+    gatilho_yara,
+    resumo_acoes,
+)
+from mandacaru_win.incident_resposta import Resposta
+from mandacaru_win.incident_ui import IncidentPanel
 from mandacaru_win.progress import (
     consulta_text,
     count_text,
@@ -78,6 +90,7 @@ from mandacaru_win.updates import (
 )
 from mandacaru_win.widgets import BadgeDelegate, MandacaruProgressBar
 from mandacaru_win.worker import (
+    FnThread,
     HashAnalysisThread,
     ProjetoThread,
     ScanThread,
@@ -205,6 +218,7 @@ class MainWindow(QMainWindow):
     hash_analysis_finished = Signal(str, object)
     shred_finished = Signal(object)
     project_finished = Signal(object)  # RelatorioProjeto, ou None se falhou
+    auto_contido = Signal(object)      # Incidente depois que a contenção automática terminou
 
     def __init__(self, data: Path, scanner=None):
         super().__init__()
@@ -222,8 +236,9 @@ class MainWindow(QMainWindow):
         self._shred_thread: ShredThread | None = None
         self._proj_thread: ProjetoThread | None = None
         self._proj_items: dict[Path, QTreeWidgetItem] = {}
-        self._proj_rows: dict[Path, tuple[list[Achado], str | None]] = {}  # achados e SHA-256 do arquivo
+        self._proj_rows: dict[Path, tuple[Path, list[Achado], str | None]] = {}  # raiz, achados e SHA-256 do arquivo
         self._proj_low_item: QTreeWidgetItem | None = None
+        self._flagged_projects: list[Path] = []
         self._pending_projeto: list[Path] = []
         # Testes trocam por uma fábrica com osv=None/kev=None (sem rede).
         self.projeto_thread_factory: Callable[..., ProjetoThread] = ProjetoThread
@@ -235,6 +250,17 @@ class MainWindow(QMainWindow):
         self._scanner = scanner if scanner is not None else make_scanner()
         self._history = History(self._data / "history.jsonl")
         self._quarantine = Quarantine(self._data / "quarantine")
+        self._incident_store = IncidentStore(self._data / "incidents")
+        self._session_incidents: dict[str, str] = {}
+        # Modo misto (Marco e): o que já foi contido ou consultado nesta sessão não age de novo.
+        self._auto_vistos: set[str] = set()     # hash já consultado
+        self._auto_contidos: set[str] = set()   # contenção automática já disparada
+        self._auto_hash_fila: list[Finding] = []
+        self._auto_hash_thread: HashAnalysisThread | None = None
+        self._auto_threads: list[FnThread] = []
+        self._tray_incident_id: str | None = None
+        self.auto_resposta_factory: Callable[[IncidentStore, Incidente], Resposta] = (
+            lambda store, inc: Resposta(store, inc, guard=self._guard, quarentena=self._quarantine))
         self._trust: TrustList | None = None
         self._trust_error: str | None = None
         try:
@@ -343,6 +369,33 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.lbl_file)
         lay.addWidget(self.lbl_count)
 
+        self.project_alert_bar = QFrame()
+        self.project_alert_bar.setObjectName("faixaProjetoAlerta")
+        pal_lay = QHBoxLayout(self.project_alert_bar)
+        pal_lay.setContentsMargins(10, 8, 10, 8)
+        pal_lay.setSpacing(10)
+        self.lbl_project_alert = QLabel("")
+        self.lbl_project_alert.setWordWrap(True)
+        self.btn_respond_project = style_button(
+            QPushButton("Responder ao incidente…"), "quarantine", compact=True
+        )
+        self.btn_respond_project.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.btn_respond_project.setToolTip(
+            "Abre o painel guiado de Resposta a incidente (Conter -> Neutralizar -> Recuperar)."
+        )
+        self.btn_respond_project.clicked.connect(self.open_flagged_project_incident)
+        self.btn_shred_project = style_button(QPushButton("Destruir projeto…"), "danger", compact=True)
+        self.btn_shred_project.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.btn_shred_project.setToolTip(
+            "Sobrescreve os arquivos do projeto com dados aleatórios e apaga a pasta definitivamente."
+        )
+        self.btn_shred_project.clicked.connect(self.shred_flagged_project)
+        pal_lay.addWidget(self.lbl_project_alert, 1)
+        pal_lay.addWidget(self.btn_respond_project)
+        pal_lay.addWidget(self.btn_shred_project)
+        self.project_alert_bar.setVisible(False)
+        lay.addWidget(self.project_alert_bar)
+
         # aparece por alguns segundos depois de "Ignorar sempre"
         self.undo_bar = QFrame()
         self.undo_bar.setObjectName("undoBar")
@@ -372,7 +425,7 @@ class MainWindow(QMainWindow):
         th.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         self.tree.setColumnWidth(0, 100)
         self.tree.setColumnWidth(1, 240)
-        self.tree.setColumnWidth(3, 420)
+        self.tree.setColumnWidth(3, 510)
         self.tree.setItemDelegateForColumn(0, BadgeDelegate(self.tree))
         lay.addWidget(self.tree, 1)
 
@@ -383,6 +436,23 @@ class MainWindow(QMainWindow):
             ["Data", "Caminho original", "Severidade", "Regras", "Ações"], stretch=1)
         self.tbl_quarantine.setItemDelegateForColumn(2, BadgeDelegate(self.tbl_quarantine))
         tabs.addTab(self.tbl_quarantine, "Quarentena")
+        self._guard = GuardClient()          # Proteção avançada (sem o serviço instalado, nunca responde)
+        self._guard_visto: tuple[float, bool] | None = None
+        self.incident_panel = IncidentPanel(
+            self._incident_store,
+            self._quarantine,
+            guard_available=self._guard_disponivel,
+            resposta_factory=lambda store, inc: Resposta(store, inc, guard=self._guard, quarentena=self._quarantine),
+            notify=lambda t: self.notify(t),
+            info=lambda t: self.info(t),
+            confirm=lambda t: self.confirm(t),
+            on_quarantine_changed=self.refresh_tabs,
+            on_file_quarantined=self._on_file_quarantined_from_incident,
+            on_full_scan=self.start_full_recovery_scan,
+            on_shred_project=self.shred_project,
+            on_open_updates=lambda: self.tabs.setCurrentWidget(self._updates_tab_widget),
+        )
+        tabs.addTab(self.incident_panel, "Incidentes")
         trust_tab = QWidget()
         tl = QVBoxLayout(trust_tab)
         tl.addWidget(QLabel("Arquivos confiáveis (ignorados por hash SHA-256)"))
@@ -414,7 +484,8 @@ class MainWindow(QMainWindow):
         self.tbl_history = self._make_table(
             ["Data", "Pastas", "Arquivos", "Achados", "Duração", "Situação"], stretch=1)
         tabs.addTab(self.tbl_history, "Histórico")
-        tabs.addTab(self._build_updates_tab(), "Atualizações")
+        self._updates_tab_widget = self._build_updates_tab()
+        tabs.addTab(self._updates_tab_widget, "Atualizações")
         tabs.addTab(self._build_settings_tab(), "Configurações")
         self.setCentralWidget(tabs)
         self.refresh_tabs()
@@ -569,7 +640,10 @@ class MainWindow(QMainWindow):
                 t.setItem(r, c, QTableWidgetItem(v))
 
     def _set_scanning(self, on: bool) -> None:
-        for b in (self.btn_downloads, self.btn_desktop, self.btn_folder, self.btn_project, self.btn_shred):
+        for b in (
+            self.btn_downloads, self.btn_desktop, self.btn_folder,
+            self.btn_project, self.btn_shred, self.btn_shred_project,
+        ):
             b.setEnabled(not on)
         self.btn_stop.setEnabled(on)
 
@@ -579,12 +653,12 @@ class MainWindow(QMainWindow):
             self.start_scan([Path(p)])
 
     def _pick_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta", str(Path.home()))
         if p:
             self.start_scan([Path(p)])
 
     def _pick_project(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta do projeto")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta do projeto", str(Path.home()))
         if p:
             self.start_project_check(Path(p))
 
@@ -636,7 +710,21 @@ class MainWindow(QMainWindow):
         self._proj_items.clear()
         self._proj_rows.clear()
         self._proj_low_item = None
+        self._flagged_projects.clear()
+        self._refresh_project_alert_bar()
         self._files = 0
+
+    def _refresh_project_alert_bar(self) -> None:
+        if not self._flagged_projects:
+            self.project_alert_bar.setVisible(False)
+            self.lbl_project_alert.setText("")
+            return
+        nomes = ", ".join(_visivel(p.name or str(p)) for p in self._flagged_projects)
+        self.lbl_project_alert.setText(
+            f"Atenção ({nomes}): se você já abriu ou instalou este projeto, faça uma varredura completa "
+            "e troque chaves e tokens. Destruir a pasta não desfaz o que já foi executado."
+        )
+        self.project_alert_bar.setVisible(True)
 
     def start_scan(self, paths: list[Path], *, background: bool = False) -> None:
         if self._busy():
@@ -738,6 +826,7 @@ class MainWindow(QMainWindow):
                 QSystemTrayIcon.MessageIcon.Critical if critical else QSystemTrayIcon.MessageIcon.Warning,
                 10000,
             )
+        self._avaliar_automatico(f)
 
     def _insert_by_severity(self, item: QTreeWidgetItem, sev: int) -> None:
         """Insere já na posição certa (severidade decrescente, estável)."""
@@ -767,11 +856,16 @@ class MainWindow(QMainWindow):
 
     def _actions_widget(self, path: Path) -> QWidget:
         no_trust = (self._trust_error or "") if self._trust is None else None
-        return self._row_buttons(path, [
+        f = self.findings.get(path)
+        specs = [
             ("Analisar", self.analyze_finding, "analyze", None),
             ("Abrir local", self.open_location, "neutral", None),
             ("Ignorar sempre", self.ignore_finding, "neutral", no_trust),
-            ("Quarentena", self.quarantine_finding, "quarantine", None)])
+            ("Quarentena", self.quarantine_finding, "quarantine", None),
+        ]
+        if f is not None and f.severity >= Severity.HIGH:
+            specs.append(("Responder…", self.open_finding_incident, "danger", None))
+        return self._row_buttons(path, specs)
 
     def _on_done(self, summary: ScanSummary) -> None:
         was_bg, self._background_scan = self._background_scan, False
@@ -887,6 +981,15 @@ class MainWindow(QMainWindow):
     def _on_proj_done(self, rel: RelatorioProjeto) -> None:
         t = self._finish_proj_thread()
         shown = self._add_project_rows(rel, t.hashes if t is not None else {})
+        hashes = t.hashes if t is not None else {}
+        if gatilho_pacote(a for a in rel.achados if not self._ignorado(a, hashes.get(a.caminho))):
+            raiz = Path(rel.raiz)
+            achados = self._achados_projeto(raiz)
+            for a in achados:
+                if a["regra"] == "projeto.dep.malicioso":
+                    a["gatilho"] = "pacote_malicioso"
+            self._conter_auto(self._chave_projeto(raiz), origem="projeto", ameaca="projeto",
+                              achados=achados, pasta=str(raiz), rotulo=raiz.name or str(raiz), fn=conter_projeto)
         if rel.completo:
             self.progress.set_tone("normal")
             self.progress.setRange(0, max(rel.arquivos, 1))
@@ -935,9 +1038,13 @@ class MainWindow(QMainWindow):
             else:
                 low.append(a)
         for caminho, achados in groups.items():
-            self._add_project_row(raiz / caminho, caminho, achados, hashes.get(caminho))
+            self._add_project_row(raiz, raiz / caminho, caminho, achados, hashes.get(caminho))
         if low:
             self._add_low_rows(raiz, low)
+        if any(a.severidade >= Severity.HIGH for lista in groups.values() for a in lista):
+            if raiz not in self._flagged_projects:
+                self._flagged_projects.append(raiz)
+            self._refresh_project_alert_bar()
         return sum(len(v) for v in groups.values())
 
     def _ignorado(self, a: Achado, sha: str | None) -> bool:
@@ -954,7 +1061,7 @@ class MainWindow(QMainWindow):
             item.addChild(QTreeWidgetItem(["", "", exibivel(a.trecho)]))
         return item
 
-    def _add_project_row(self, path: Path, caminho: str, achados: list[Achado], sha: str | None) -> None:
+    def _add_project_row(self, raiz: Path, path: Path, caminho: str, achados: list[Achado], sha: str | None) -> None:
         if path in self._proj_items:
             self._remove_project_row(path)
         achados = sorted(achados, key=lambda a: -int(a.severidade))
@@ -968,17 +1075,25 @@ class MainWindow(QMainWindow):
             item.addChild(self._achado_item(f"linha {a.linha}" if a.linha is not None else "", a))
         self._insert_by_severity(item, int(sev))
         self._proj_items[path] = item
-        self._proj_rows[path] = (achados, sha)
+        self._proj_rows[path] = (raiz, achados, sha)
+        so_dep = all(_por_chave(a) for a in achados)
         if self._ignorados is None:
             no_ignore = self._ignorados_error or ""
-        elif sha is None and not all(_por_chave(a) for a in achados):
+        elif sha is None and not so_dep:
             no_ignore = "Não foi possível ler o arquivo para identificar o conteúdo."
         else:
             no_ignore = None
+        if so_dep:
+            no_quarantine = "Achado em biblioteca declarada: atualize a dependência ou destrua a pasta do projeto."
+        elif sha is None:
+            no_quarantine = "Não foi possível ler o arquivo para colocá-lo em quarentena."
+        else:
+            no_quarantine = None
         self.tree.setItemWidget(item, 3, self._row_buttons(path, [
             ("Abrir local", self.open_location, "neutral", None),
             ("Copiar detalhe", self.copy_project_detail, "neutral", None),
-            ("Ignorar sempre", self.ignore_project_row, "neutral", no_ignore)]))
+            ("Ignorar sempre", self.ignore_project_row, "neutral", no_ignore),
+            ("Quarentena", self.quarantine_project_row, "quarantine", no_quarantine)]))
 
     def _add_low_rows(self, raiz: Path, low: list[Achado]) -> None:
         item = self._proj_low_item
@@ -990,7 +1105,9 @@ class MainWindow(QMainWindow):
             self._proj_low_item = item
         for a in low:
             child = self._achado_item(_visivel(_onde(a)), a)
-            child.setToolTip(1, _visivel(str(raiz / a.caminho)))
+            alvo = raiz / a.caminho
+            child.setToolTip(1, _visivel(str(alvo)))
+            child.setData(1, Qt.ItemDataRole.UserRole, str(alvo))
             item.addChild(child)
         item.setText(1, f"Para conhecimento ({item.childCount()})")
         item.setExpanded(False)
@@ -1008,15 +1125,16 @@ class MainWindow(QMainWindow):
         row = self._proj_rows.get(path)
         if row is None:
             return
+        _raiz, achados, _sha = row
         QGuiApplication.clipboard().setText("\n".join(
-            f"{_visivel(_onde(a))}  {a.regra}  {_visivel(a.explicacao)}" for a in row[0]))
+            f"{_visivel(_onde(a))}  {a.regra}  {_visivel(a.explicacao)}" for a in achados))
         self.statusBar().showMessage("Detalhe copiado")
 
     def ignore_project_row(self, path: Path) -> None:
         row = self._proj_rows.get(path)
         if row is None:
             return
-        achados, sha = row
+        _raiz, achados, sha = row
         if self._ignorados is None:
             self.notify(self._ignorados_error or "Lista de achados ignorados indisponível.")
             return
@@ -1033,6 +1151,37 @@ class MainWindow(QMainWindow):
             self.notify(f"Não foi possível salvar a lista de achados ignorados: {e}")
             return
         self._remove_project_row(path)
+
+    def quarantine_project_row(self, path: Path) -> None:
+        row = self._proj_rows.get(path)
+        if row is None:
+            return
+        raiz, achados, sha = row
+        if all(_por_chave(a) for a in achados):
+            self.notify("Achado em biblioteca declarada: atualize a dependência ou destrua a pasta do projeto.")
+            return
+        if sha is None:
+            self.notify("Não foi possível ler o arquivo para colocá-lo em quarentena.")
+            return
+        if not self.confirm(f"Mover este arquivo do projeto para a quarentena?\n{_visivel(str(path))}"):
+            return
+        de_arquivo = [a for a in achados if not _por_chave(a)]
+        finding = Finding(
+            path=path,
+            sha256=sha,
+            severity=de_arquivo[0].severidade,
+            alerts=[a.to_alert(raiz) for a in de_arquivo],
+        )
+        try:
+            self._quarantine.add(finding)
+        except QuarantineError as e:
+            self.notify(str(e))
+            return
+        self._remove_project_row(path)
+        if path in self._items:
+            self._remove_row(path)
+        self.refresh_tabs()
+        self.statusBar().showMessage("Arquivo movido para a quarentena")
 
     def quit_app(self) -> None:
         """Encerra o Mandacaru de verdade (sem minimizar para a bandeja)."""
@@ -1074,6 +1223,11 @@ class MainWindow(QMainWindow):
             t.wait()
         self._analysis_threads.clear()
         self._analyzing_hashes.clear()
+        self._auto_hash_fila.clear()
+        if self._auto_hash_thread is not None:
+            self._auto_hash_thread.wait()
+        for t in list(self._auto_threads):  # contenção em andamento termina (o incidente já registra cada ação)
+            t.wait()
         if self._req_watcher is not None:
             self._req_watcher.deleteLater()
             self._req_watcher = None
@@ -1085,9 +1239,36 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
     def _pick_shred_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para destruir definitivamente")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para destruir definitivamente", str(Path.home()))
         if p:
             self.shred_target(Path(p))
+
+    def shred_flagged_project(self) -> None:
+        """Destrói o projeto sinalizado na faixa de alerta (ou abre menu quando há mais de um)."""
+        if self._busy() or not self._flagged_projects:
+            return
+        if len(self._flagged_projects) == 1:
+            self.shred_project(self._flagged_projects[0])
+            return
+        menu = QMenu(self)
+        for p in list(self._flagged_projects):
+            rotulo = f"{_visivel(p.name or str(p))} — {_visivel(str(p))}"
+            act = menu.addAction(rotulo)
+            act.triggered.connect(lambda _=False, alvo=p: self.shred_project(alvo))
+        menu.exec(self.btn_shred_project.mapToGlobal(self.btn_shred_project.rect().bottomLeft()))
+
+    def shred_project(self, raiz: Path) -> None:
+        """Confirma e destrói definitivamente a pasta inteira de um projeto suspeito."""
+        if self._busy():
+            return
+        p = Path(raiz)
+        if not self.confirm(
+                f"Destruir definitivamente o projeto?\n{_visivel(str(p))}\n\n"
+                "Todos os arquivos da pasta serão sobrescritos com dados aleatórios e apagados sem "
+                "passar pela Lixeira. Lembre-se: destruir a pasta não desfaz o que já foi executado; "
+                "se você já abriu ou instalou o projeto, faça uma varredura completa e troque suas chaves."):
+            return
+        self._run_shred(p)
 
     def shred_target(self, target: Path) -> None:
         """Sobrescreve com dados aleatórios e apaga definitivamente um arquivo ou pasta."""
@@ -1095,14 +1276,17 @@ class MainWindow(QMainWindow):
             return
         p = Path(target)
         if not self.confirm(
-                f"Destruir definitivamente?\n{p}\n\n"
+                f"Destruir definitivamente?\n{_visivel(str(p))}\n\n"
                 "Todos os arquivos serão sobrescritos com dados aleatórios, renomeados e apagados "
                 "sem passar pela Lixeira. Esta ação NÃO pode ser desfeita."):
             return
+        self._run_shred(p)
+
+    def _run_shred(self, p: Path) -> None:
         self.progress.set_tone("shred")
         self.progress.setRange(0, 0)
         self.progress.set_caption("")
-        self.lbl_file.setText(f"Destruindo definitivamente: {p}")
+        self.lbl_file.setText(f"Destruindo definitivamente: {_visivel(str(p))}")
         self.statusBar().showMessage("Destruindo arquivos…")
         self._set_scanning(True)
         t = ShredThread(p)
@@ -1111,6 +1295,31 @@ class MainWindow(QMainWindow):
         t.failed.connect(self._on_shred_failed)
         self._shred_thread = t
         t.start()
+
+    def _purge_shredded_rows(self, target: str) -> None:
+        """Remove da árvore linhas de arquivos e projetos contidos no alvo destruído."""
+        if not target:
+            return
+        norm_target = (os.path.normcase(os.path.abspath(target)),)
+        for p in [p for p in self._items if scan._is_under(p, norm_target)]:
+            self._remove_row(p)
+        for p in [p for p in self._proj_items if scan._is_under(p, norm_target)]:
+            self._remove_project_row(p)
+        low = self._proj_low_item
+        if low is not None:
+            for idx in range(low.childCount() - 1, -1, -1):
+                raw_p = low.child(idx).data(1, Qt.ItemDataRole.UserRole)
+                if isinstance(raw_p, str) and scan._is_under(Path(raw_p), norm_target):
+                    low.takeChild(idx)
+            if low.childCount() == 0:
+                top_idx = self.tree.indexOfTopLevelItem(low)
+                if top_idx >= 0:
+                    self.tree.takeTopLevelItem(top_idx)
+                self._proj_low_item = None
+            else:
+                low.setText(1, f"Para conhecimento ({low.childCount()})")
+        self._flagged_projects = [p for p in self._flagged_projects if not scan._is_under(p, norm_target)]
+        self._refresh_project_alert_bar()
 
     def _on_shred_progress(self, path: Path, i: int, total: int) -> None:
         self.progress.setRange(0, max(total, 1))
@@ -1127,6 +1336,12 @@ class MainWindow(QMainWindow):
 
     def _on_shred_done(self, summary: ShredSummary) -> None:
         self._finish_shred_thread()
+        alvo = (os.path.normcase(os.path.abspath(summary.target)),) if summary.target else ()
+        # Antes de limpar: a faixa de aviso some junto, e o lembrete não pode sumir com ela.
+        era_projeto = bool(alvo) and any(scan._is_under(p, alvo) for p in self._flagged_projects)
+        if summary.completed and summary.target:
+            self._purge_shredded_rows(summary.target)
+        self.incident_panel.refresh()
         self.progress.set_tone("shred" if summary.completed and not summary.errors else "warning")
         self.progress.setRange(0, 1)
         self.progress.setValue(1 if summary.completed else 0)
@@ -1135,6 +1350,9 @@ class MainWindow(QMainWindow):
                f"{summary.dirs_removed} pasta(s) removida(s).")
         if not summary.completed:
             msg = f"Destruição interrompida ({summary.files_shredded} arquivo(s) já destruído(s))."
+        if era_projeto:
+            msg += ("\n\nDestruir a pasta não desfaz o que já foi executado: se você já abriu ou instalou "
+                    "este projeto, faça uma varredura completa e troque chaves e tokens.")
         if summary.errors:
             msg += f"\n\nAvisos ({len(summary.errors)}):\n" + "\n".join(summary.errors[:10])
             self.notify(msg)
@@ -1204,6 +1422,7 @@ class MainWindow(QMainWindow):
         """Lê e apaga requisições externas (`--scan` / `--shred`) e executa se a janela estiver livre."""
         scan_paths_req: list[Path] = []
         shred_paths_req: list[Path] = []
+        mostrar = False  # segunda instância sem argumentos: só trazer a janela (inclusive da bandeja)
         if not self._data.is_dir():
             return []
         for req in sorted(self._data.glob("scan-req-*.json")):
@@ -1217,11 +1436,16 @@ class MainWindow(QMainWindow):
                 pass
             if isinstance(raw, dict) and isinstance(raw.get("paths"), list):
                 action = raw.get("action", "scan")
+                mostrar = mostrar or action == "show"
                 dest = shred_paths_req if action == "shred" else scan_paths_req
                 for item in raw["paths"]:
                     if isinstance(item, str) and item.strip():
                         dest.append(Path(item))
         if not scan_paths_req and not shred_paths_req:
+            if mostrar:
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
             return []
         self.tabs.setCurrentIndex(0)
         self.showNormal()
@@ -1318,7 +1542,251 @@ class MainWindow(QMainWindow):
             self.notify(str(e))
             return
         self._remove_row(path)
+        if path in self._proj_items:
+            self._remove_project_row(path)
         self.refresh_tabs()
+
+    def _guard_disponivel(self) -> bool:
+        """O painel pergunta a cada render; o ping ao serviço vale por 30 s."""
+        agora_ = time.monotonic()
+        if self._guard_visto is None or agora_ - self._guard_visto[0] > 30:
+            self._guard_visto = (agora_, self._guard.disponivel())
+        return self._guard_visto[1]
+
+    def _on_file_quarantined_from_incident(self, path: Path) -> None:
+        if path in self._items:
+            self._remove_row(path)
+        if path in self._proj_items:
+            self._remove_project_row(path)
+
+    def _show_or_create_incident(
+        self, chave: str, *, origem: str, ameaca: str, achados: list[dict], pasta: str | None = None
+    ) -> Incidente | None:
+        existente_id = self._session_incidents.get(chave)
+        if existente_id:
+            try:
+                inc = self._incident_store.carregar(existente_id)
+                self.incident_panel.load_incident(inc.id)
+                self.tabs.setCurrentWidget(self.incident_panel)
+                return inc
+            except IncidentError:
+                self._session_incidents.pop(chave, None)
+        try:
+            inc = self._incident_store.criar(origem=origem, ameaca=ameaca, achados=achados, pasta=pasta)
+        except IncidentError as e:
+            self.notify(str(e))
+            return None
+        self._session_incidents[chave] = inc.id
+        self.incident_panel.reload_list(select_id=inc.id)
+        self.tabs.setCurrentWidget(self.incident_panel)
+        return inc
+
+    @staticmethod
+    def _achados_finding(f: Finding) -> list[dict]:
+        return [
+            {
+                "regra": a.rule,
+                "severidade": f.severity.name,
+                "caminho": str(f.path),
+                "sha256": f.sha256,
+                "mitre": list(a.mitre),
+            }
+            for a in (f.alerts or [])
+        ] or [{"regra": "varredura.achado", "severidade": f.severity.name, "caminho": str(f.path), "sha256": f.sha256}]
+
+    def open_finding_incident(self, path: Path) -> Incidente | None:
+        """Abre ou retoma a resposta a incidente para um achado grave da varredura."""
+        f = self.findings.get(path)
+        if f is None:
+            return None
+        return self._show_or_create_incident(
+            f"varredura:{f.sha256}:{f.path}", origem="varredura", ameaca="malware", achados=self._achados_finding(f)
+        )
+
+    def open_flagged_project_incident(self) -> None:
+        if not self._flagged_projects:
+            return
+        if len(self._flagged_projects) == 1:
+            self.open_project_incident(self._flagged_projects[0])
+            return
+        menu = QMenu(self)
+        for p in list(self._flagged_projects):
+            rotulo = f"{_visivel(p.name or str(p))} — {_visivel(str(p))}"
+            act = menu.addAction(rotulo)
+            act.triggered.connect(lambda _=False, alvo=p: self.open_project_incident(alvo))
+        menu.exec(self.btn_respond_project.mapToGlobal(self.btn_respond_project.rect().bottomLeft()))
+
+    @staticmethod
+    def _chave_projeto(raiz: Path) -> str:
+        return f"projeto:{os.path.normcase(os.path.abspath(raiz))}"
+
+    def open_project_incident(self, raiz: Path) -> Incidente | None:
+        """Cria ou reabre o incidente unificado de um projeto armado."""
+        raiz = Path(raiz)
+        return self._show_or_create_incident(
+            self._chave_projeto(raiz),
+            origem="projeto",
+            ameaca="projeto",
+            achados=self._achados_projeto(raiz),
+            pasta=str(raiz),
+        )
+
+    def _achados_projeto(self, raiz: Path) -> list[dict]:
+        achados: list[dict] = []
+        for _path, (proj_raiz, lista_achados, sha) in self._proj_rows.items():
+            if proj_raiz != raiz:
+                continue
+            for a in lista_achados:
+                item = {
+                    "regra": a.regra,
+                    "severidade": a.severidade.name,
+                    "caminho": str(raiz / a.caminho),
+                    "mitre": list(a.mitre),
+                }
+                if sha:
+                    item["sha256"] = sha
+                achados.append(item)
+        norm_raiz = (os.path.normcase(os.path.abspath(raiz)),)
+        for f in self.findings.values():
+            if scan._is_under(f.path, norm_raiz):
+                for al in f.alerts:
+                    achados.append(
+                        {
+                            "regra": al.rule,
+                            "severidade": f.severity.name,
+                            "caminho": str(f.path),
+                            "sha256": f.sha256,
+                            "mitre": list(al.mitre),
+                        }
+                    )
+        if not achados:
+            achados.append({"regra": "projeto.alerta", "severidade": "HIGH", "caminho": str(raiz)})
+        return achados
+
+    # ---------- modo misto: contenção automática (Marco e) ----------
+    def _consulta_hash_auto(self) -> bool:
+        return (self._schedule_store.get() if self._schedule_store else ScheduleConfig()).consulta_hash_auto
+
+    def _avaliar_automatico(self, f: Finding) -> None:
+        """YARA de família contém na hora; os demais achados graves têm o hash consultado (um por vez)."""
+        if f.severity < Severity.HIGH:
+            return
+        chave = f"varredura:{f.sha256}:{f.path}"
+        if chave in self._auto_vistos or chave in self._auto_contidos:
+            return
+        if gatilho_yara(f.alerts):
+            self._conter_achado(f, "yara_familia")
+        elif self._consulta_hash_auto():
+            self._auto_vistos.add(chave)
+            self._auto_hash_fila.append(f)
+            self._proxima_consulta_auto()
+
+    def _proxima_consulta_auto(self) -> None:
+        if self._auto_hash_thread is not None or not self._auto_hash_fila:
+            return
+        f = self._auto_hash_fila.pop(0)
+        t = HashAnalysisThread(f.sha256, f.path.name, analyzer=self.hash_analyzer)
+        t.done.connect(lambda _lbl, _h, res, th=t, f=f: self._on_auto_hash(th, f, res))
+        t.failed.connect(lambda _lbl, _msg, th=t, f=f: self._on_auto_hash(th, f, None))
+        self._auto_hash_thread = t
+        t.start()
+
+    def _on_auto_hash(self, t: HashAnalysisThread, f: Finding, res: AnalysisResult | None) -> None:
+        self._auto_hash_thread = None
+        t.wait()
+        t.deleteLater()
+        # Só se o achado ainda está na lista (não foi ignorado, posto em quarentena nem limpo por outra varredura).
+        if gatilho_hash(res) and self.findings.get(f.path) is f:
+            self._conter_achado(f, "hash_malicioso")
+        self._proxima_consulta_auto()
+
+    def _conter_achado(self, f: Finding, gatilho: str) -> None:
+        achados = self._achados_finding(f)
+        for a in achados:
+            a["gatilho"] = gatilho
+        regras = [a.rule for a in f.alerts]
+        self._conter_auto(
+            f"varredura:{f.sha256}:{f.path}", origem="varredura", ameaca="malware", achados=achados, pasta=None,
+            rotulo=f.path.name,
+            fn=lambda r: conter_arquivo(r, str(f.path), f.sha256, f.severity.name, regras))
+
+    def _conter_auto(self, chave: str, *, origem: str, ameaca: str, achados: list[dict], pasta: str | None,
+                     rotulo: str, fn: Callable[[Resposta], list]) -> None:
+        """Cria o incidente e roda a contenção fora da thread da interface; avisa quando terminar."""
+        if chave in self._auto_contidos:
+            return
+        self._auto_contidos.add(chave)
+        try:
+            inc = self._incident_store.criar(origem=origem, ameaca=ameaca, achados=achados, pasta=pasta)
+        except IncidentError as e:
+            self.notify(f"Ameaça confirmada em {_visivel(rotulo)}, mas a contenção automática não começou: {e}")
+            return
+        self._session_incidents[chave] = inc.id
+        r = self.auto_resposta_factory(self._incident_store, inc)
+        t = FnThread(lambda: fn(r))
+        t.done.connect(lambda acoes, th=t: self._on_auto_contido(th, inc, rotulo, acoes, None))
+        t.failed.connect(lambda msg, th=t: self._on_auto_contido(th, inc, rotulo, [], msg))
+        self._auto_threads.append(t)
+        t.start()
+
+    def _on_auto_contido(self, t: FnThread, inc: Incidente, rotulo: str, acoes: list, erro: str | None) -> None:
+        if t in self._auto_threads:
+            self._auto_threads.remove(t)
+        t.wait()
+        t.deleteLater()
+        for a in acoes:
+            if a.tipo == "quarentena_arquivo" and a.resultado == "concluida":
+                self._on_file_quarantined_from_incident(Path(a.alvo["caminho"]))
+        self.refresh_tabs()
+        self.incident_panel.reload_list()
+        resumo = resumo_acoes(acoes) + (f" Erro: {erro}" if erro else "")
+        texto = f"{_visivel(rotulo)}: {resumo} Clique para ver o que foi feito e desfazer."
+        self.statusBar().showMessage(f"Ameaça contida automaticamente: {_visivel(rotulo)}")
+        if self._tray is not None and self._tray.isVisible():
+            self._tray_incident_id = inc.id
+            self._tray.showMessage("Mandacaru conteve uma ameaça", texto,
+                                   QSystemTrayIcon.MessageIcon.Critical, 15000)
+        else:
+            self.notify(f"O Mandacaru conteve uma ameaça. {texto}")
+        self.auto_contido.emit(inc)
+
+    def _on_tray_message_clicked(self) -> None:
+        self._bring_to_front()
+        qid, self._tray_incident_id = self._tray_incident_id, None
+        if qid:
+            self.incident_panel.load_incident(qid)
+            self.tabs.setCurrentWidget(self.incident_panel)
+
+    def open_updates_incident(self) -> Incidente | None:
+        """Abre resposta a incidente para programas com vulnerabilidade explorada ou alta."""
+        graves = [a for a in self._upd_items if a.risk in ("Explorada", "Explorada (produto)", "Alta")]
+        if not graves:
+            return None
+        achados = [
+            {
+                "regra": (a.cves[0] if a.cves else "vuln.programa_desatualizado"),
+                "severidade": "CRITICAL" if a.risk.startswith("Explorada") else "HIGH",
+                "caminho": f"{a.program.name} ({a.program.installed} -> {a.program.available})",
+                "mitre": ["T1190"],
+            }
+            for a in graves
+        ]
+        ids_chave = ",".join(sorted(a.program.id for a in graves))
+        return self._show_or_create_incident(
+            f"atualizacoes:{ids_chave}", origem="atualizacoes", ameaca="vulnerabilidade", achados=achados
+        )
+
+    def start_full_recovery_scan(self) -> bool:
+        """Inicia varredura completa da pasta do usuário em lotes leves e foca na aba Varredura."""
+        if self._busy():
+            return False
+        home = Path.home()
+        alvos = [home] if home.exists() else self.scheduled_target_paths()
+        if not alvos:
+            return False
+        self.tabs.setCurrentIndex(0)
+        self.start_scan(alvos, background=True)
+        return True
 
     # ---------- ações das abas ----------
     def restore_item(self, qid: str) -> None:
@@ -1354,7 +1822,7 @@ class MainWindow(QMainWindow):
         self.refresh_tabs()
 
     def _pick_exclude_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para excluir da varredura")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para excluir da varredura", str(Path.home()))
         if p:
             self.add_excluded_folder(Path(p))
 
@@ -1435,10 +1903,16 @@ class MainWindow(QMainWindow):
         self.btn_get_winget = style_button(QPushButton("Instalar o winget (Microsoft Store)"), "neutral")
         self.btn_get_winget.clicked.connect(lambda: self._open_uri(APP_INSTALLER_URI))
         self.btn_get_winget.setVisible(False)
+        self.btn_upd_incident = style_button(QPushButton("Responder a incidente…"), "quarantine")
+        self.btn_upd_incident.setToolTip(
+            "Abre o painel de Resposta a incidente para programas com vulnerabilidade explorada ou alta."
+        )
+        self.btn_upd_incident.clicked.connect(self.open_updates_incident)
         self.btn_upd_apply = style_button(QPushButton("Atualizar selecionados"), "scan")
         self.btn_upd_apply.clicked.connect(self.apply_selected_updates)
         bottom.addWidget(self.lbl_uac, 1)
         bottom.addWidget(self.btn_get_winget)
+        bottom.addWidget(self.btn_upd_incident)
         bottom.addWidget(self.btn_upd_apply)
         lay.addLayout(bottom)
         self._set_updating(False)
@@ -1474,6 +1948,8 @@ class MainWindow(QMainWindow):
             b.setEnabled(not on)
         self.btn_upd_stop.setEnabled(on)
         self.btn_upd_apply.setEnabled(not on and bool(self._upd_items))
+        tem_grave = any(a.risk in ("Explorada", "Explorada (produto)", "Alta") for a in self._upd_items)
+        self.btn_upd_incident.setEnabled(not on and tem_grave)
 
     def _upd_busy(self) -> bool:
         return self._upd_thread is not None or self._apply_thread is not None
@@ -1712,6 +2188,12 @@ class MainWindow(QMainWindow):
         toggles.addWidget(self.chk_sched_tray)
         toggles.addStretch(1)
         cl.addLayout(toggles)
+        self.chk_hash_auto = QCheckBox("Consultar o hash de achados graves e conter malware confirmado sozinho")
+        self.chk_hash_auto.setToolTip(
+            "Só o SHA-256 sai do computador (Team Cymru, CIRCL e, se configurados, MalwareBazaar e VirusTotal). "
+            "Se o arquivo for malware confirmado, o Mandacaru encerra o programa e o põe em quarentena na hora; "
+            "tudo fica no painel Incidentes, com Desfazer.")
+        cl.addWidget(self.chk_hash_auto)
 
         lbl_freq = QLabel("Escolha a frequência com um clique:")
         lbl_freq.setObjectName("mutedLabel")
@@ -1889,7 +2371,7 @@ class MainWindow(QMainWindow):
         tray.activated.connect(lambda reason: self._bring_to_front()
                                if reason in (QSystemTrayIcon.ActivationReason.Trigger,
                                              QSystemTrayIcon.ActivationReason.DoubleClick) else None)
-        tray.messageClicked.connect(self._bring_to_front)
+        tray.messageClicked.connect(self._on_tray_message_clicked)
         tray.show()
         self._tray = tray
 
@@ -2016,6 +2498,7 @@ class MainWindow(QMainWindow):
         cfg = self._schedule_store.get() if self._schedule_store else ScheduleConfig()
         self.chk_sched_enabled.setChecked(cfg.enabled)
         self.chk_sched_tray.setChecked(cfg.minimize_to_tray)
+        self.chk_hash_auto.setChecked(cfg.consulta_hash_auto)
         self._set_cron_text_silent(cfg.cron)
         self._detect_mode_from_cron(cfg.cron)
         self.lbl_sched_last.setText(
@@ -2055,6 +2538,7 @@ class MainWindow(QMainWindow):
             paths=cur.paths,
             scope=self._selected_scope,
             minimize_to_tray=self.chk_sched_tray.isChecked(),
+            consulta_hash_auto=self.chk_hash_auto.isChecked(),
             last_run=cur.last_run,
         )
         try:
@@ -2069,7 +2553,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _pick_scheduled_folder(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para monitorar")
+        p = QFileDialog.getExistingDirectory(self, "Escolher pasta para monitorar", str(Path.home()))
         if p:
             self.add_scheduled_folder(Path(p))
 

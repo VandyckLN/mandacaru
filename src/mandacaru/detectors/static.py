@@ -156,6 +156,8 @@ class StaticScanner:
             meta = m.meta or {}
             sev = _SEV.get(str(meta.get("severity", "MEDIUM")).upper(), Severity.MEDIUM)
             evidence = {"path": str(path), "strings": sorted({s.identifier for s in m.strings})}
+            # family + auto_contain: o modo misto do Windows só contém sozinho regras de família
+            evidence.update({k: meta[k] for k in ("family", "auto_contain") if k in meta})
             categoria = str(meta.get("category", ""))
             if sev > Severity.MEDIUM and ext in _REBAIXA_EXT.get(categoria, ()):
                 evidence["severidade_original"] = sev.name

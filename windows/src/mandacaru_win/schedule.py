@@ -199,6 +199,7 @@ class ScheduleConfig:
     paths: list[str] = field(default_factory=list)
     scope: str = "completa"  # principais | completa (em lotes) | personalizada
     minimize_to_tray: bool = True
+    consulta_hash_auto: bool = True  # modo misto: consulta o hash de achados HIGH/CRITICAL e contém malware
     last_run: float | None = None
 
 
@@ -244,6 +245,7 @@ class ScheduleStore:
             paths=clean_paths,
             scope=scope,
             minimize_to_tray=minimize if isinstance(minimize, bool) else True,
+            consulta_hash_auto=data.get("consulta_hash_auto") is not False,
             last_run=float(last_run) if isinstance(last_run, (int, float)) and not isinstance(last_run, bool) else None,
         )
 
@@ -254,6 +256,7 @@ class ScheduleStore:
             paths=list(self._cfg.paths),
             scope=self._cfg.scope,
             minimize_to_tray=self._cfg.minimize_to_tray,
+            consulta_hash_auto=self._cfg.consulta_hash_auto,
             last_run=self._cfg.last_run,
         )
 
@@ -266,6 +269,7 @@ class ScheduleStore:
             paths=list(dict.fromkeys(os.path.abspath(p) for p in cfg.paths if str(p).strip())),
             scope=scope,
             minimize_to_tray=bool(cfg.minimize_to_tray),
+            consulta_hash_auto=bool(cfg.consulta_hash_auto),
             last_run=cfg.last_run,
         )
         _atomic_write_json(self._path, {
@@ -274,6 +278,7 @@ class ScheduleStore:
             "paths": clean.paths,
             "scope": clean.scope,
             "minimize_to_tray": clean.minimize_to_tray,
+            "consulta_hash_auto": clean.consulta_hash_auto,
             "last_run": clean.last_run,
         })
         self._cfg = clean

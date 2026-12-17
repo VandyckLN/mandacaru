@@ -473,6 +473,13 @@ def test_context_menu_scan_args_and_ipc_forwarding(app, tmp_path, scanner, ps_te
     assert received_shred == [alvo] and not shred_req.exists()
     assert sbox and sbox[0].completed and not alvo.exists()
 
+    # abrir de novo sem argumentos traz a janela escondida na bandeja, sem varrer nada
+    from mandacaru_win.__main__ import _forward_request
+    win.hide()
+    show_req = _forward_request(tmp_path / "dados", "show", [])
+    assert win.consume_scan_requests() == [] and not show_req.exists()
+    assert win.isVisible()
+
     iss = (Path(__file__).parents[1] / "installer.iss").read_text(encoding="utf-8")
     assert 'Name: "contextmenu"' in iss
     assert r'Software\Classes\Directory\shell\MandacaruScan\command' in iss
@@ -566,3 +573,68 @@ def test_settings_chips_builder_and_scopes(app, tmp_path, scanner):
     win._select_scope("completa")
     assert win.save_schedule_settings()
     assert win._schedule_store.get().scope == "completa"
+
+
+# ---------- modo misto: contenção automática (Marco e) ----------
+def _res_hash(verdict, circl="nao_achou"):
+    from mandacaru.analysis import AnalysisResult, SourceResult
+    return AnalysisResult("x", verdict, {"cymru": SourceResult("achou"), "circl": SourceResult(circl)}, "")
+
+
+def _win_auto(tmp_path, scanner, res):
+    from mandacaru_win.incident_resposta import Resposta
+    win = make_win(tmp_path, scanner)
+    win.consultas = []
+    win.hash_analyzer = lambda h: (win.consultas.append(h), res)[1]
+    win.auto_resposta_factory = lambda store, inc: Resposta(store, inc, processos=None, quarentena=win._quarantine)
+    return win
+
+
+def _esperar_contencao(win, paths):
+    box = []
+    loop = QEventLoop()
+    win.auto_contido.connect(lambda inc: (box.append(inc), loop.quit()))
+    QTimer.singleShot(10000, loop.quit)
+    win.start_scan(paths)
+    loop.exec()
+    return box
+
+
+def test_hash_malicioso_contem_sozinho_e_registra(app, tmp_path, scanner, ps_text):
+    d = tmp_path / "alvo"
+    d.mkdir()
+    f = d / "a.ps1"
+    f.write_text(ps_text)
+    win = _win_auto(tmp_path, scanner, _res_hash("malicioso"))
+    box = _esperar_contencao(win, [d])
+    assert box, "a contenção automática não terminou"
+    inc = win._incident_store.carregar(box[0].id)
+    assert inc.achados[0]["gatilho"] == "hash_malicioso"
+    assert [(a.tipo, a.modo, a.resultado) for a in inc.acoes] == [("quarentena_arquivo", "automatica", "concluida")]
+    assert not f.exists() and f not in win.findings and len(win._quarantine.items()) == 1
+    assert win.msgs and "conteve" in win.msgs[0]          # sem bandeja visível: aviso na janela
+
+
+def test_hash_legitimo_no_circl_nunca_contem(app, tmp_path, scanner, ps_text):
+    d = tmp_path / "alvo"
+    d.mkdir()
+    f = d / "a.ps1"
+    f.write_text(ps_text)
+    win = _win_auto(tmp_path, scanner, _res_hash("malicioso", circl="achou"))
+    wait_scan(win, [d])
+    loop = QEventLoop()
+    QTimer.singleShot(1500, loop.quit)                     # dá tempo à consulta em segundo plano
+    loop.exec()
+    assert win.consultas and f.exists() and win._incident_store.listar() == []
+
+
+def test_consulta_automatica_desligada_nao_consulta(app, tmp_path, scanner, ps_text):
+    d = tmp_path / "alvo"
+    d.mkdir()
+    (d / "a.ps1").write_text(ps_text)
+    win = _win_auto(tmp_path, scanner, _res_hash("malicioso"))
+    win.chk_hash_auto.setChecked(False)
+    assert win.save_schedule_settings()
+    assert win._schedule_store.get().consulta_hash_auto is False
+    wait_scan(win, [d])
+    assert win.consultas == [] and win._incident_store.listar() == []
