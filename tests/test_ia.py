@@ -419,3 +419,22 @@ def test_quarentena_padrao_por_sistema():
     assert isinstance(q, QuarentenaWindows) and q.root.replace("/", "\\") == "C:\\Dados\\Mandacaru\\quarantine"
     q = quarentena_padrao("posix", {})
     assert isinstance(q, Quarantine) and q.root == "/var/lib/mandacaru/quarantine"
+
+
+def test_quarentena_mais_recente_primeiro(tmp_path):
+    from mandacaru.ia.mcp import QuarentenaWindows
+    lin, win = tmp_path / "linux", tmp_path / "windows"
+    lin.mkdir()
+    win.mkdir()
+    for i, quando in enumerate((10.0, 30.0, 20.0)):
+        c = Case(id=f"{i}" * 32, sha256="c" * 64, size=1, original_path="/x", uid=0, gid=0, mode=0o644, mtime=0.0,
+                 rule="r", severity="HIGH", summary="s", quarantined_at=quando, expires_at=99.0)
+        (lin / f"{c.id}.json").write_text(c.to_json(), encoding="utf-8")
+    for i, quando in enumerate(("2026-12-10T10:00:00", "2026-12-15T19:09:39", "2026-12-12T08:00:00")):
+        (win / f"{i}{'a' * 31}.json").write_text(json.dumps(
+            {"caminho_original": "C:\\x", "sha256": "e" * 64, "data": quando}), encoding="utf-8")
+    _, dados = _resultado(conversa([_call(1, "quarentena")], quarentena=Quarantine(lin))[0])
+    assert [c["quarantined_at"] for c in dados["casos"]] == [30.0, 20.0, 10.0]
+    _, dados = _resultado(conversa([_call(1, "quarentena")], quarentena=QuarentenaWindows(win))[0])
+    assert [c["quarantined_at"] for c in dados["casos"]] == [
+        "2026-12-15T19:09:39", "2026-12-12T08:00:00", "2026-12-10T10:00:00"]

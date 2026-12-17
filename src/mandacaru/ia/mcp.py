@@ -32,8 +32,8 @@ FERRAMENTAS = [
          "n": {"type": "integer", "minimum": 1, "maximum": MAX_ALERTAS, "default": 50},
          "severidade_minima": {"type": "string", "enum": [s.name for s in Severity], "default": "LOW"}}}},
     {"name": "quarentena",
-     "description": "Arquivos isolados na quarentena do Mandacaru: hash, regra, severidade, estado e veredito da "
-                    "analise de reputacao, se houver.",
+     "description": "Arquivos isolados na quarentena do Mandacaru, do mais recente ao mais antigo: hash, regra, "
+                    "severidade, estado e veredito da analise de reputacao, se houver.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "varrer",
      "description": "Varre um arquivo ou pasta com as regras do Mandacaru (YARA, heuristicas e classificador). So "
@@ -82,7 +82,7 @@ class QuarentenaWindows:
             out.append({"id": qid, "sha256": m["sha256"], "rule": ", ".join(regras),
                         "severity": sev if isinstance(sev, str) else "", "state": "isolado",
                         "quarantined_at": m["data"]})
-        return sorted(out, key=lambda d: d["quarantined_at"])
+        return sorted(out, key=lambda d: d["quarantined_at"], reverse=True)
 
 
 class _ArgInvalido(ValueError):
@@ -121,7 +121,7 @@ def _quarentena(args: dict, quarentena: Quarantine | QuarentenaWindows, **_) -> 
     if isinstance(quarentena, QuarentenaWindows):
         return {"casos": quarentena.casos()}
     casos = []
-    for c in quarentena.list():
+    for c in reversed(quarentena.list()):  # mais recente primeiro, como a janela do app
         # original_path, uid e gid ficam de fora: trazem nome de usuario e dados da conta
         d = {k: getattr(c, k) for k in _CAMPOS_CASO}
         if isinstance(c.analysis, dict) and c.analysis.get("verdict"):
