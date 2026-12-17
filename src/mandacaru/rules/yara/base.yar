@@ -7,6 +7,8 @@
                    transcricoes descrevem ataques sem executa-los)
     "note"      -> idem, exceto .txt (formato tipico de nota de resgate)
     "injection" -> nunca rebaixada em texto (o texto e o proprio ataque)
+  Texto sem extensao, sem shebang e nao executavel (file-history do Claude Code,
+  nodeids do pytest) conta como .md.
   Em binario de dados sem extensao (cache do navegador, ModuleAnalysisCache)
   as tres categorias valem no maximo LOW.
   Regras sem category (familia, hash, as do usuario) nunca sao rebaixadas.

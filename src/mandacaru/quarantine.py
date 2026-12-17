@@ -257,6 +257,16 @@ class TrustList:
         return True
 
 
+def _nome_temporario(name: str) -> str:
+    """Temporario da restauracao com a extensao do original, para o monitor dar a ele a mesma severidade.
+
+    Sem extensao (ou com uma longa, que estouraria NAME_MAX) usa .bin, que nunca e rebaixado: o
+    texto sem extensao so e rebaixado no proprio arquivo, onde da para ver o bit de execucao.
+    """
+    ext = os.path.splitext(name)[1]
+    return f".mandacaru-restore-{uuid.uuid4().hex}{ext if 1 < len(ext) <= 16 else '.bin'}"
+
+
 def _unlink_quiet(path: str) -> None:
     try:
         os.unlink(path)
@@ -524,7 +534,7 @@ class Quarantine:
                      by=by, uid=uid, detail={"motivo": motivo})
 
     def _restore_in(self, pfd: int, name: str, case: Case, by: str, uid: int | None) -> str:
-        tmpname = f".mandacaru-restore-{uuid.uuid4().hex}"
+        tmpname = _nome_temporario(name)
         try:
             src = os.open(self._p(case.id, ".bin"), os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:

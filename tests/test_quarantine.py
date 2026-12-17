@@ -769,3 +769,14 @@ def test_rollback_de_trust_que_falha_avisa(qt, tmp_path, monkeypatch, capsys):
     with pytest.raises(FileExistsError):
         qt.restore(case.id, "ana", 1000)
     assert case.sha256 in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("nome,sufixo", [
+    ("loader.py", ".py"),
+    ("README.md", ".md"),
+    ("instalar", ".bin"),                  # sem extensao: .bin nunca e rebaixado, como um executavel
+    ("a." + "x" * 253, ".bin"),            # extensao longa: o temporario nao pode passar de NAME_MAX
+])
+def test_nome_do_temporario_da_restauracao(nome, sufixo):
+    tmp = qmod._nome_temporario(nome)
+    assert tmp.startswith(".mandacaru-restore-") and tmp.endswith(sufixo) and len(tmp.encode()) < 255

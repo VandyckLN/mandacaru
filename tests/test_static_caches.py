@@ -2,6 +2,8 @@
 
 Fixtures sinteticas e minimas; nenhum arquivo real de cache ou instalador.
 """
+import sys
+
 import pytest
 
 from mandacaru.detectors.static import StaticScanner
@@ -76,6 +78,49 @@ def test_yaml_com_powershell_em_texto_nao_passa_de_medium(tmp_path, scanner, ext
     f.write_text(f"windows:\n  instalar: |\n    powershell -Command \"{CRADLE}\"\n")
     got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
     assert got and got[0].severity == Severity.MEDIUM and got[0].evidence["severidade_original"] == "HIGH"
+
+
+# backup do file-history do Claude Code e o nodeids do pytest: texto puro sem extensao
+@pytest.mark.parametrize("nome", ["177465e98d0bef87@v1", "nodeids"])
+def test_texto_sem_extensao_nao_passa_de_medium(tmp_path, scanner, nome):
+    f = tmp_path / nome
+    f.write_text(f"tests/test_x.py::test_cradle\n{CRADLE}\n")
+    got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.MEDIUM and got[0].evidence["severidade_original"] == "HIGH"
+
+
+@pytest.mark.parametrize("conteudo", [f"#!/bin/sh\n{CRADLE}\n", f"#!/usr/bin/env pwsh\n{CRADLE}\n"])
+def test_script_sem_extensao_com_shebang_mantem_high(tmp_path, scanner, conteudo):
+    f = tmp_path / "instalar"
+    f.write_text(conteudo)
+    got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
+
+
+def test_cabecalho_de_executavel_sem_nul_mantem_high(tmp_path, scanner):
+    f = tmp_path / "dropper"
+    f.write_bytes(b"MZ\x90\n" + CRADLE.encode())
+    got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
+
+
+@pytest.mark.parametrize("recriado", [False, True])
+def test_bytes_soltos_mantem_high(tmp_path, scanner, recriado):
+    # reanalise da quarentena: o caminho e so rotulo; mesmo recriado como texto comum, nao diz nada dos bytes
+    alvo = tmp_path / "sumiu"
+    if recriado:
+        alvo.write_text("nada\n")
+    got = _por_regra(scanner.scan_bytes(alvo, f"{CRADLE}\n".encode()), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bit de execucao so existe em POSIX")
+def test_texto_sem_extensao_executavel_mantem_high(tmp_path, scanner):
+    f = tmp_path / "instalar"
+    f.write_text(f"{CRADLE}\n")
+    f.chmod(0o755)
+    got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
 
 
 @pytest.mark.parametrize("nome", ["README.md", "METADATA", "setup_venv.sh"])
