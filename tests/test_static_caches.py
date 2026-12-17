@@ -97,6 +97,19 @@ def test_script_sem_extensao_com_shebang_mantem_high(tmp_path, scanner, conteudo
     assert got and got[0].severity == Severity.HIGH
 
 
+def test_cabecalho_de_executavel_sem_nul_mantem_high(tmp_path, scanner):
+    f = tmp_path / "dropper"
+    f.write_bytes(b"MZ\x90\n" + CRADLE.encode())
+    got = _por_regra(scanner.scan_file(f), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
+
+
+def test_bytes_sem_arquivo_no_disco_mantem_high(tmp_path, scanner):
+    # reanalise da quarentena: o original ja foi movido, nao ha como ver o bit de execucao
+    got = _por_regra(scanner.scan_bytes(tmp_path / "sumiu", f"{CRADLE}\n".encode()), "PS_Encoded_Or_Download_Exec")
+    assert got and got[0].severity == Severity.HIGH
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="bit de execucao so existe em POSIX")
 def test_texto_sem_extensao_executavel_mantem_high(tmp_path, scanner):
     f = tmp_path / "instalar"

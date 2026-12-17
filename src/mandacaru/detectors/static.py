@@ -45,11 +45,13 @@ def _binario_de_dados(path: Path, data: bytes) -> bool:
 
 
 def _texto_sem_extensao(path: Path, data: bytes) -> bool:
-    """Sem extensao, sem NUL e sem shebang: backup do file-history, `nodeids` do pytest.
+    """Sem extensao, sem NUL, sem shebang e sem cabecalho PE/ELF: backup do file-history, `nodeids` do pytest.
 
-    Em POSIX um arquivo assim com bit de execucao roda como script, entao nao conta.
+    Em POSIX um arquivo assim com bit de execucao roda como script, entao nao conta. Sem o arquivo
+    no disco (bytes em memoria, reanalise da quarentena) nao da para saber: tambem nao conta.
     """
-    if path.suffix or b"\0" in data[:4096] or data.lstrip(b"\xef\xbb\xbf").startswith(b"#!"):
+    if (path.suffix or b"\0" in data[:4096] or data.startswith((b"MZ", b"\x7fELF"))
+            or data.lstrip(b"\xef\xbb\xbf").startswith(b"#!") or not os.path.isfile(path)):
         return False
     return sys.platform == "win32" or not os.access(path, os.X_OK)
 
