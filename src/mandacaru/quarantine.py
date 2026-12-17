@@ -524,7 +524,8 @@ class Quarantine:
                      by=by, uid=uid, detail={"motivo": motivo})
 
     def _restore_in(self, pfd: int, name: str, case: Case, by: str, uid: int | None) -> str:
-        tmpname = f".mandacaru-restore-{uuid.uuid4().hex}"
+        # mesma extensao do original: o monitor avalia o temporario com a severidade do arquivo restaurado
+        tmpname = f".mandacaru-restore-{uuid.uuid4().hex}{os.path.splitext(name)[1]}"
         try:
             src = os.open(self._p(case.id, ".bin"), os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:
